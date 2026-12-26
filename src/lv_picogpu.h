@@ -1,0 +1,67 @@
+/**
+ * @file lv_picogpu.h
+ * LVGL display on a PicoGPU. The GPU does the drawing: LVGL's draw tasks become
+ * PicoGPU commands instead of pixels.
+ */
+#ifndef LV_PICOGPU_H
+#define LV_PICOGPU_H
+
+#include "lvgl.h"
+#include "gpu_driver.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/** What the driver needs from the host besides the gpu_hal_* functions of the
+ * PicoGPU host SDK. For the ESP32 see port/lv_picogpu_esp32.h. */
+typedef struct {
+    uint8_t * buffer;        /**< Commands are collected here... */
+    uint32_t buffer_size;    /**< ...at most GPU_BATCH_MAX bytes */
+    gpu_batch_send_t send;   /**< Sends them, see gpu_batch_begin(); NULL: with gpu_hal_* */
+    void (*lock)(void);      /**< Only one task may use the SDK at a time; NULL if there is one */
+    void (*unlock)(void);
+} lv_picogpu_port_t;
+
+typedef struct {
+    uint8_t profile;         /**< GPU_PROFILE_*. An 8bpp profile with one buffer is enough:
+                              * everything is put together off-screen. */
+    int32_t hor_res;         /**< Size of LVGL's screen. If the profile has a larger one, */
+    int32_t ver_res;         /**< it is shown in the middle of a black screen. */
+    uint32_t surface_size;   /**< Bytes of VRAM in which areas are drawn; 0: half of it. The rest
+                              * keeps letters, corners, shadows and images. */
+    bool dither;             /**< Spread the rounding of colors on 8bpp profiles */
+    bool allow_tearing;      /**< Do not wait for the display to be elsewhere */
+} lv_picogpu_config_t;
+
+/** Set up the GPU and create a display on it. Call after lv_init() and the port's
+ * init function.
+ * @return NULL if the GPU does not answer or its firmware is too old */
+lv_display_t * lv_picogpu_create(const lv_picogpu_port_t * port, const lv_picogpu_config_t * config);
+
+/** Around calls of gpu_* functions while the display exists */
+void lv_picogpu_lock(void);
+void lv_picogpu_unlock(void);
+
+void lv_picogpu_set_dither(bool on);
+
+/** Counters since the start, for tuning and tests */
+typedef struct {
+    uint32_t refreshes;
+    uint32_t areas;          /**< drawn off-screen and copied */
+    uint32_t tasks;          /**< LVGL draw tasks */
+    uint32_t slow_tasks;     /**< tasks for which LVGL computed the pixels, and the GPU only blended */
+    uint32_t vram_hits;      /**< things found in VRAM... */
+    uint32_t vram_misses;    /**< ...or uploaded */
+    uint32_t upload_bytes;
+    uint32_t lost_transfers; /**< damaged on the wire: everything was drawn again */
+    uint32_t restarts;       /**< the GPU had been reset and was set up again */
+} lv_picogpu_stats_t;
+
+const lv_picogpu_stats_t * lv_picogpu_get_stats(void);
+
+#ifdef __cplusplus
+} /*extern "C"*/
+#endif
+
+#endif /*LV_PICOGPU_H*/
