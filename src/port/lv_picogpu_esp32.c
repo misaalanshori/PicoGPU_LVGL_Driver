@@ -102,15 +102,34 @@ void gpu_hal_cs_deassert(void)
     gpio_set_level(cfg.cs, 1);
 }
 
+/*BUSY is usually over in microseconds, so it is worth waiting without giving the CPU
+ *away. But a GPU that is starting is busy for seconds, and then the other tasks,
+ *among them the one that feeds the watchdog, need their time.*/
+#define PATIENCE 20000 /*[us]*/
+static int64_t busy_since; /*0: not busy when somebody looked last*/
+
 bool gpu_hal_busy(void)
 {
     wait_for_dma(); /*BUSY means nothing before the end of the transfer*/
-    return gpio_get_level(cfg.busy) != 0;
+    if(gpio_get_level(cfg.busy) == 0) {
+        busy_since = 0;
+        return false;
+    }
+    if(busy_since == 0) busy_since = esp_timer_get_time();
+    return true;
 }
 
 void gpu_hal_delay_us(uint32_t us)
 {
-    esp_rom_delay_us(us);
+    static uint32_t owed; /*the SDK adds up what it waits, so it has to be right on average*/
+    if(busy_since == 0 || esp_timer_get_time() - busy_since < PATIENCE) {
+        esp_rom_delay_us(us);
+        return;
+    }
+    owed += us;
+    if(owed < portTICK_PERIOD_MS * 1000) return;
+    owed = 0;
+    vTaskDelay(1);
 }
 
 static uint8_t * send(uint8_t * buf, uint32_t len)
