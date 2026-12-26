@@ -1,0 +1,112 @@
+# PicoGPU_LVGL_Driver
+
+[LVGL](https://lvgl.io) 9.5 on a [PicoGPU](https://github.com/misaalanshori/PicoGPU),
+an RP2350 that draws and shows the picture on an HDMI monitor. LVGL normally computes
+every pixel on the CPU. With this driver most of its drawing tasks become short
+commands over SPI, and the CPU has time for the rest of your program.
+
+`PicoGPU_LVGL_Demo` is a complete program that uses it.
+
+## Use it
+
+You need a PicoGPU with firmware 1.3.0 or newer. On an ESP32-S3 with PlatformIO, with
+this folder next to your project:
+
+```ini
+lib_deps =
+    symlink://../PicoGPU_LVGL_Driver
+    lvgl/lvgl@9.5.0
+```
+
+```c
+#include "lv_picogpu_esp32.h"
+
+void setup(void) {
+    lv_init();
+    lv_tick_set_cb(millis);
+
+    const lv_picogpu_esp32_config_t wiring = LV_PICOGPU_ESP32_CONFIG_DEFAULT();
+    const lv_picogpu_config_t config = {
+        .profile = GPU_PROFILE_640x480_SINGLE,
+        .hor_res = 640,
+        .ver_res = 480,
+    };
+    lv_display_t *disp = lv_picogpu_create(lv_picogpu_esp32_init(&wiring), &config);
+    if (!disp) return;  // no GPU found
+
+    // from here on ordinary LVGL
+}
+
+void loop(void) {
+    lv_timer_handler();
+    delay(1);
+}
+```
+
+In `lv_conf.h`, set `LV_COLOR_DEPTH` to 16 (the driver draws in RGB565, also when the
+screen has 8 bits per pixel) and leave `LV_USE_DRAW_SW` and
+`LV_DRAW_SW_SUPPORT_RGB565_SWAPPED` on, as they are by default: LVGL's own renderer
+helps with what the GPU cannot do.
+
+`LV_PICOGPU_ESP32_CONFIG_DEFAULT()` is the wiring of `PicoGPU_Demo`; its
+[pin table](https://github.com/misaalanshori/PicoGPU#pin-assignment) has the GPU's side.
+At the start the driver measures the wires and takes the fastest SPI clock without
+errors, up to 40 MHz.
+
+For your own drawing or sound next to LVGL, call the PicoGPU functions (`gpu_*`)
+between `lv_picogpu_lock()` and `lv_picogpu_unlock()`.
+
+## What the GPU does
+
+| LVGL draws | How |
+|---|---|
+| Rectangles, with opacity | One command each |
+| Text | Each letter is sent once and stays in the GPU's memory; then 10 bytes per letter |
+| Rounded corners, borders, shadows | LVGL computes a small example of the shape once. The GPU draws the corners from it and fills the rest |
+| Images and layers, also scaled, rotated or transparent | Sent once, and again only the rows whose pixels changed. The GPU scales, rotates and blends |
+| Lines, arcs, triangles, gradients, masks | LVGL computes the shape, the GPU blends it |
+
+An area is put together out of sight in the GPU's memory, then copied to the screen
+while the display is elsewhere. So nothing flickers, even though the profile with 640x480
+has room for only one picture. The memory next to it holds about 50 rows, so when
+something large moves, its parts can be one picture apart. `lv_picogpu_config_t` can
+switch the waiting off (`allow_tearing`) and spread rounding errors of colors (`dither`).
+
+The driver notices when a transfer was damaged on the wires or the GPU was reset, and
+draws everything again. `lv_picogpu_get_stats()` counts such events and shows how much
+work went to the GPU.
+
+## Another host than the ESP32
+
+Implement the six `gpu_hal_*` functions of the
+[host SDK](https://github.com/misaalanshori/PicoGPU/blob/main/host_sdk/README.md) and fill
+an `lv_picogpu_port_t` with a buffer. `test/host.c` is the shortest example,
+`src/port/lv_picogpu_esp32.c` one with DMA.
+
+`src/host_sdk` is a copy of `PicoGPU/host_sdk`. Update both together.
+
+## Test
+
+No hardware needed. The test compiles the driver, LVGL and the drawing code of the
+PicoGPU firmware for your PC, draws several hundred things with the driver and with
+LVGL's own renderer, and compares the pictures. It also loses transfers and resets the
+GPU in between.
+
+```powershell
+python test/run.py --lvgl ..\PicoGPU_LVGL_Demo\.pio\libdeps\esp32s3\lvgl
+```
+
+Needs `PicoGPU` next to this folder, [Zig](https://ziglang.org), and Python with Pillow.
+Shapes, shadows and text come out identical. Scaled and rotated images differ in some
+pixels by one step of color, because LVGL's own result depends on the size of its buffer.
+
+## Files
+
+| File | Contents |
+|---|---|
+| `src/lv_picogpu.h` | Everything a program needs |
+| `src/lv_picogpu.c` | Display, copying to the screen, recovery |
+| `src/lv_picogpu_draw.c` | Drawing tasks to GPU commands |
+| `src/lv_picogpu_blend.c` | Shapes that LVGL computes and the GPU blends |
+| `src/lv_picogpu_vram.c` | What is kept in the GPU's memory |
+| `src/port/` | ESP32-S3: SPI with DMA, link test, frame counter |
