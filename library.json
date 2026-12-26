@@ -5,7 +5,7 @@
   "keywords": "lvgl, display, gpu, hdmi, picogpu",
   "frameworks": ["arduino", "espidf"],
   "platforms": "espressif32",
-  "dependencies": { "lvgl/lvgl": "^9.5.0" },
+  "dependencies": { "lvgl/lvgl": "~9.5.0" },
   "build": {
     "srcDir": "src",
     "includeDir": "src",
