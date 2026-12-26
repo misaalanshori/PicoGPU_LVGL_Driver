@@ -23,6 +23,11 @@ void lv_picogpu_lock(void)
     if(pg.port.lock) pg.port.lock();
 }
 
+uint32_t lv_picogpu_reserved(void)
+{
+    return pg.reserved;
+}
+
 void lv_picogpu_unlock(void)
 {
     if(pg.port.unlock) pg.port.unlock();
@@ -39,7 +44,9 @@ static bool configure(void)
     gpu_system_config(pg.config.profile, GPU_RESERVE_VM_NO);
     if(gpu_get_profile() != pg.config.profile) return false;
 
-    const uint32_t vram = gpu_get_vram_free() & ~3u;
+    uint32_t vram = gpu_get_vram_free();
+    if(vram < pg.config.reserve) return false;
+    vram = (vram - pg.config.reserve) & ~3u;
     const uint32_t row = (uint32_t)pg.config.hor_res * 2u;
     uint32_t surface = pg.config.surface_size ? pg.config.surface_size : vram / 2u;
     surface -= surface % row;
@@ -49,6 +56,7 @@ static bool configure(void)
     pg.scratch = surface;
     pg.cache = surface + PG_SCRATCH_SIZE;
     pg.cache_size = vram - pg.cache;
+    pg.reserved = vram;
     pg_vram_clear();
 
     gpu_set_dither_mode(pg.config.dither ? 2 : 0);

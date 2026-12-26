@@ -23,6 +23,7 @@ typedef struct {
     uint32_t surface, surface_size;
     uint32_t scratch;
     uint32_t cache, cache_size;
+    uint32_t reserved;           /*everything from here on belongs to the program*/
 
     bool target_set;            /**< the GPU draws into the surface */
     lv_area_t chunk;            /**< the part of the screen that the surface holds */

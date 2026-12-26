@@ -30,6 +30,8 @@ typedef struct {
     int32_t ver_res;         /**< it is shown in the middle of a black screen. */
     uint32_t surface_size;   /**< Bytes of VRAM in which areas are drawn; 0: half of it. The rest
                               * keeps letters, corners, shadows and images. */
+    uint32_t reserve;        /**< Bytes at the end of VRAM that the driver leaves to you, for
+                              * example for sound. See lv_picogpu_reserved(). */
     bool dither;             /**< Spread the rounding of colors on 8bpp profiles */
     bool allow_tearing;      /**< Do not wait for the display to be elsewhere */
 } lv_picogpu_config_t;
@@ -44,6 +46,10 @@ void lv_picogpu_lock(void);
 void lv_picogpu_unlock(void);
 
 void lv_picogpu_set_dither(bool on);
+
+/** Offset of the part of VRAM that the configuration reserves. After the GPU was reset
+ * its contents are gone; lv_picogpu_stats_t.restarts tells. */
+uint32_t lv_picogpu_reserved(void);
 
 /** Counters since the start, for tuning and tests */
 typedef struct {
