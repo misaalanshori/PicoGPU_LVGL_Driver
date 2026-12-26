@@ -39,7 +39,7 @@ def build(name, lvgl, picogpu, conf_dir, sources, flags=(), cpp=()):
     jobs = [(f, lib / (str(f.relative_to(lvgl)).replace(os.sep, "_") + ".o"), base) for f in sorted((lvgl / "src").rglob("*.c"))]
     jobs += [(f, obj / (f.name + ".o"), [*mine, *(cpp if f.suffix == ".cpp" else [])]) for f in [HERE / "host.c", *sources, *sorted((ROOT / "src").glob("*.c")), ROOT / "src/host_sdk/gpu_driver.c"]]
     jobs += [(HERE / "gpu.c", obj / "gpu.o", [*gpu, f"-I{HERE}", f"-I{ROOT / 'src/host_sdk'}"])]
-    jobs += [(picogpu / "src" / f"{n}.c", obj / (pathlib.Path(n).name + "_fw.o"), gpu) for n in ("graphics/effects", "graphics/primitives", "graphics/primitives_fpu", "graphics/region", "graphics/scissor", "graphics/blit", "graphics/target", "graphics/image", "assets/vram")]
+    jobs += [(picogpu / "src" / f"{n}.c", obj / (pathlib.Path(n).name + "_fw.o"), gpu) for n in ("graphics/effects", "graphics/primitives", "graphics/primitives_fpu", "graphics/region", "graphics/scissor", "graphics/blit", "graphics/target", "graphics/image", "graphics/palette", "assets/vram") if (picogpu / "src" / f"{n}.c").exists()]
     compile_all(jobs)
     archive = lib / "lvgl.a"
     objects = sorted(lib.glob("*.o"))

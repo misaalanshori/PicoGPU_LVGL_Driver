@@ -22,6 +22,7 @@
 gpu_state_t g_state;
 void coprocessor_set_error(uint8_t err) { g_state.last_error = err; }
 void display_rp2350_wait_beam(int y0, int y1) { (void)y0; (void)y1; }
+void display_rp2350_palette_changed(void) {}
 
 static uint8_t screen[640 * 480], vram[128 * 1024];
 static uint8_t wire[GPU_BATCH_MAX], reply[64];
@@ -58,7 +59,7 @@ static void execute(uint8_t op, const uint8_t *p, uint16_t len) {
         case GPU_OP_GET_LINK_ERRORS:  answer(errors, 4); return;
         case GPU_OP_GET_STATUS:       answer(g_state.last_error, 1); return;
         case GPU_OP_SYSTEM_CONFIG:
-            if (p[0] > GPU_PROFILE_640x360_SINGLE && p[0] != GPU_PROFILE_320x240_16BPP && p[0] != GPU_PROFILE_320x180_16BPP) return;
+            { gpu_profile_info_t known; if (!gpu_profile_info(p[0], &known)) return; }
             profile = p[0];
             foreign = test_gpu_borrowed || profile != GPU_PROFILE_640x480_SINGLE;
             test_gpu_stats.foreign += foreign;
