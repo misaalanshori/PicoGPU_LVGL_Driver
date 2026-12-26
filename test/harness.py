@@ -1,5 +1,5 @@
 """Builds LVGL programs for this PC and compares both renderers' pictures."""
-import concurrent.futures as cf, hashlib, os, pathlib, shutil, subprocess, sys
+import concurrent.futures as cf, hashlib, os, pathlib, re, shutil, subprocess, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -23,8 +23,9 @@ def compile_all(jobs):
                 sys.exit(f"{src}:\n{text}")
 
 
-def build(name, lvgl, picogpu, conf_dir, sources, flags=()):
-    """A program with LVGL, the driver, the GPU's drawing code and `sources`."""
+def build(name, lvgl, picogpu, conf_dir, sources, flags=(), cpp=()):
+    """A program with LVGL, the driver, the GPU's drawing code and `sources`.
+    cpp: more flags for those in C++."""
     lvgl, picogpu = lvgl.resolve(), picogpu.resolve()
     conf = (conf_dir / "lv_conf.h").read_bytes()
     lib = OUT / ("lvgl-" + hashlib.sha1(conf + str(lvgl).encode()).hexdigest()[:10])
@@ -36,7 +37,7 @@ def build(name, lvgl, picogpu, conf_dir, sources, flags=()):
     mine = [*base, f"-I{HERE}", f"-I{ROOT / 'src'}", f"-I{ROOT / 'src/host_sdk'}"]
     gpu = ["-O2", "-w", "-DFEATURE_TARGET_RP2350=1", "-DFEATURE_FPU_PRIMITIVES=1", f"-I{picogpu / 'include'}", f"-I{picogpu / 'src'}"]
     jobs = [(f, lib / (str(f.relative_to(lvgl)).replace(os.sep, "_") + ".o"), base) for f in sorted((lvgl / "src").rglob("*.c"))]
-    jobs += [(f, obj / (f.name + ".o"), mine) for f in [HERE / "host.c", *sources, *sorted((ROOT / "src").glob("*.c")), ROOT / "src/host_sdk/gpu_driver.c"]]
+    jobs += [(f, obj / (f.name + ".o"), [*mine, *(cpp if f.suffix == ".cpp" else [])]) for f in [HERE / "host.c", *sources, *sorted((ROOT / "src").glob("*.c")), ROOT / "src/host_sdk/gpu_driver.c"]]
     jobs += [(HERE / "gpu.c", obj / "gpu.o", [*gpu, f"-I{HERE}", f"-I{ROOT / 'src/host_sdk'}"])]
     jobs += [(picogpu / "src" / f"{n}.c", obj / (pathlib.Path(n).name + "_fw.o"), gpu) for n in ("graphics/effects", "graphics/primitives", "graphics/primitives_fpu", "graphics/region", "graphics/scissor", "graphics/blit", "graphics/target", "graphics/image", "assets/vram")]
     compile_all(jobs)
@@ -67,7 +68,7 @@ def compare(exe, tolerance, names=None, shots=False, H=360):
     for k, (code, text) in results.items():
         lines = text.strip().splitlines()
         found = [l.split(maxsplit=1)[1] for l in lines if l.startswith("PICTURE ")]
-        print(f"[{k}]", *[l for l in lines if not l.startswith(("PICTURE ", "[main]", "[demo]", "[pipes]", "[water]", "[game]", "[timer]", "[audio]", "[serial]")) and l], sep="\n  ")
+        print(f"[{k}]", *[l for l in lines if l and not re.match(r"PICTURE |\[(?!Warn|Error)\w+\]", l)], sep="\n  ")
         names = names or found
         if code:
             print(f"FAIL: the {k} run ended with code {code}")

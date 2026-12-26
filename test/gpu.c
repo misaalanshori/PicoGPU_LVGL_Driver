@@ -27,6 +27,7 @@ static uint8_t screen[640 * 480], vram[128 * 1024];
 static uint8_t wire[GPU_BATCH_MAX], reply[64];
 static uint32_t wired, replied, errors, profile = 0xFF;
 static bool foreign; /* another profile than LVGL's: its drawing is not looked at */
+bool test_gpu_borrowed;
 test_gpu_stats_t test_gpu_stats;
 int test_gpu_damage; /* 1: lose the next transfer; 2: reset */
 
@@ -59,7 +60,7 @@ static void execute(uint8_t op, const uint8_t *p, uint16_t len) {
         case GPU_OP_SYSTEM_CONFIG:
             if (p[0] > GPU_PROFILE_640x360_SINGLE && p[0] != GPU_PROFILE_320x240_16BPP && p[0] != GPU_PROFILE_320x180_16BPP) return;
             profile = p[0];
-            foreign = profile != GPU_PROFILE_640x480_SINGLE || p[1];
+            foreign = test_gpu_borrowed || profile != GPU_PROFILE_640x480_SINGLE;
             test_gpu_stats.foreign += foreign;
             memset(&g_state, 0, sizeof g_state);
             memset(screen, 0, sizeof screen);
@@ -80,7 +81,7 @@ static void execute(uint8_t op, const uint8_t *p, uint16_t len) {
         case GPU_OP_GET_VM_STATE:      answer(0, 2); return;
         case GPU_OP_GET_EVENTS:        answer(0, 1); return;
         case GPU_OP_GET_FONT_METADATA: answer(0x00080008, 7); return;
-        default: if (foreign && op < 0xE0) return; break;
+        default: if (foreign && (op < 0xE0 || op > GPU_OP_GET_AUDIO_STATE)) return; break;
     }
     if (profile == 0xFF) return; /* not configured */
     switch (op) {
