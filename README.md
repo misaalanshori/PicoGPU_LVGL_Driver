@@ -57,6 +57,33 @@ For sound or uploads next to LVGL, call the PicoGPU functions (`gpu_*`) between
 `lv_picogpu_lock()` and `lv_picogpu_unlock()`. `reserve` in the configuration keeps a part
 of the GPU's memory for you.
 
+Other resolutions are a matter of `profile`, `hor_res` and `ver_res`. The larger the
+picture, the fewer colors it has, and the less memory is left to put it together. These
+work well; the [list of all profiles](https://github.com/misaalanshori/PicoGPU#output-profiles)
+has the others:
+
+| Profile | Screen | Colors | VRAM |
+|---|---|---|---|
+| `GPU_PROFILE_480x270_16BPP` | 480x270, in a 1920x1080 signal at 30 Hz | 65,536 | 160 KB |
+| `GPU_PROFILE_400x300_16BPP` | 400x300 | 65,536 | 190 KB |
+| `GPU_PROFILE_640x480_SINGLE` | 640x480 | 256 | 128 KB |
+| `GPU_PROFILE_640x360_SINGLE` | 640x360, in a 1280x720 signal | 256 | 205 KB |
+| `GPU_PROFILE_800x600_4BPP` | 800x600 | 16 | 180 KB |
+| `GPU_PROFILE_1280x720_2BPP` | 1280x720 | 4 | 190 KB |
+
+All but the two with 640 columns need firmware 1.4.0 or newer.
+
+With `dither` 16 colors look like many more. They can be your own, and then a theme in few
+colors needs no dithering at all:
+
+```c
+static const uint16_t colors[16] = { 0x0000, 0xFFFF, 0x2A6F, 0xFD20, /* ... RGB565 */ };
+const lv_picogpu_config_t config = {
+    .profile = GPU_PROFILE_800x600_4BPP, .hor_res = 800, .ver_res = 600, .dither = true,
+    .pixel_format = GPU_PIXEL_FORMAT_INDEX4, .palette = colors, .palette_size = 16,
+};
+```
+
 To draw something without LVGL, for example in another video profile, borrow the GPU:
 
 ```c

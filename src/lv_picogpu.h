@@ -24,16 +24,21 @@ typedef struct {
 } lv_picogpu_port_t;
 
 typedef struct {
-    uint8_t profile;         /**< GPU_PROFILE_*. An 8bpp profile with one buffer is enough:
-                              * everything is put together off-screen. */
+    uint8_t profile;         /**< GPU_PROFILE_*. One with a single buffer is enough: everything is
+                              * put together off-screen. README.md lists good ones. */
     int32_t hor_res;         /**< Size of LVGL's screen. If the profile has a larger one, */
     int32_t ver_res;         /**< it is shown in the middle of a black screen. */
     uint32_t surface_size;   /**< Bytes of VRAM in which areas are drawn; 0: half of it. The rest
                               * keeps letters, corners, shadows and images. */
     uint32_t reserve;        /**< Bytes at the end of VRAM that the driver leaves to you, for
                               * example for sound. See lv_picogpu_reserved(). */
-    bool dither;             /**< Spread the rounding of colors on 8bpp profiles */
+    bool dither;             /**< Spread the rounding of colors, on profiles with fewer than 65,536 */
     bool allow_tearing;      /**< Do not wait for the display to be elsewhere */
+    uint8_t pixel_format;    /**< GPU_PIXEL_FORMAT_*, for example GPU_PIXEL_FORMAT_INDEX4; 0: the
+                              * one that the profile starts with */
+    const uint16_t * palette; /**< RGB565 colors for an INDEX format; NULL: the GPU's own. They have
+                              * to stay in memory. The first one also surrounds a small screen. */
+    uint16_t palette_size;   /**< Number of colors */
 } lv_picogpu_config_t;
 
 /** Set up the GPU and create a display on it. Call after lv_init() and the port's

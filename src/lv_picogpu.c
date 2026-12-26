@@ -59,6 +59,8 @@ static bool configure(void)
     pg.reserved = vram;
     pg_vram_clear();
 
+    if(pg.config.pixel_format) gpu_set_pixel_format(pg.config.pixel_format);
+    if(pg.config.palette) gpu_set_palette(0, pg.config.palette, pg.config.palette_size);
     gpu_set_dither_mode(pg.config.dither ? 2 : 0);
     gpu_fill_screen(0);
     pg.target_set = false;
@@ -88,15 +90,10 @@ lv_display_t * lv_picogpu_create(const lv_picogpu_port_t * port, const lv_picogp
         LV_LOG_ERROR("PicoGPU: profile 0x%02X does not work", config->profile);
         return NULL;
     }
-    static const struct { uint8_t profile; int16_t w, h; } screens[] = {
-        { GPU_PROFILE_320x240_DOUBLE, 320, 240 }, { GPU_PROFILE_640x480_SINGLE, 640, 480 },
-        { GPU_PROFILE_320x180_DOUBLE, 320, 180 }, { GPU_PROFILE_640x360_SINGLE, 640, 360 },
-        { GPU_PROFILE_320x240_16BPP, 320, 240 }, { GPU_PROFILE_320x180_16BPP, 320, 180 },
-    };
-    for(uint32_t i = 0; i < sizeof(screens) / sizeof(screens[0]); i++) {
-        if(screens[i].profile != config->profile) continue;
-        pg.ofs_x = (screens[i].w - config->hor_res) / 2;
-        pg.ofs_y = (screens[i].h - config->ver_res) / 2;
+    gpu_profile_info_t screen;
+    if(gpu_profile_info(config->profile, &screen)) {
+        pg.ofs_x = (screen.width - config->hor_res) / 2;
+        pg.ofs_y = (screen.height - config->ver_res) / 2;
     }
 
     pg_draw_init();
