@@ -6,6 +6,7 @@
 #include "lvgl_private.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static lv_obj_t *scr(void) { return lv_screen_active(); }
 
@@ -113,6 +114,26 @@ static lv_obj_t *image(const lv_image_dsc_t *d, int x, int y) {
 }
 
 static lv_obj_t *turning, *changing;
+/* Pictures with a palette. LVGL decodes them row by row. */
+static void indexed(void) {
+    enum { W = 61, H = 40 };
+    static uint8_t two[8 + H * 8] __attribute__((aligned(4))), sixteen[64 + H * 31] __attribute__((aligned(4)));
+    static const lv_image_dsc_t img1 = { .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_I1, .w = W, .h = H, .stride = 8 }, .data_size = sizeof two, .data = two };
+    static const lv_image_dsc_t img4 = { .header = { .magic = LV_IMAGE_HEADER_MAGIC, .cf = LV_COLOR_FORMAT_I4, .w = W, .h = H, .stride = 31 }, .data_size = sizeof sixteen, .data = sixteen };
+    const uint8_t colors[8] = { 200, 240, 255, 255, 60, 0, 20, 255 }; /* blue, green, red, alpha */
+    memcpy(two, colors, 8);
+    for (int i = 0; i < 16; i++) { sixteen[4 * i] = (uint8_t)(i * 17); sixteen[4 * i + 1] = (uint8_t)(255 - i * 9); sixteen[4 * i + 2] = (uint8_t)(i * 40); sixteen[4 * i + 3] = (uint8_t)(i == 3 ? 90 : 255); }
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) if ((x * x + y * y * 2) / 90 % 2) two[8 + y * 8 + x / 8] |= (uint8_t)(0x80 >> x % 8);
+        for (int x = 0; x < 31; x++) sixteen[64 + y * 31 + x] = (uint8_t)(x * 5 + y * 7);
+    }
+    for (int i = 0; i < 3; i++) {
+        image(&img1, 5 + i * 70, 5 + i * 9);
+        image(&img4, 300 + i * 70, 5 + i * 9);
+    }
+    lv_obj_set_style_image_opa(image(&img4, 5, 120), 128, 0);
+}
+
 static void images(void) {
     paint(0);
     image(&img565, 5, 5);
@@ -211,7 +232,7 @@ static void crowded_step(int i) {
 
 int main(int argc, char **argv) {
     static const struct { void (*build)(void); void (*step)(int); const char *name; } scene[] = {
-        { shapes, NULL, "shapes" }, { shadows, NULL, "shadows" }, { texts, NULL, "texts" }, { images, images_step, "images" }, { widgets, widgets_step, "widgets" }, { crowded, crowded_step, "crowded" },
+        { shapes, NULL, "shapes" }, { shadows, NULL, "shadows" }, { texts, NULL, "texts" }, { indexed, NULL, "indexed" }, { images, images_step, "images" }, { widgets, widgets_step, "widgets" }, { crowded, crowded_step, "crowded" },
     };
     host_start(argc, argv);
     for (int light = 0; light < 2; light++) {

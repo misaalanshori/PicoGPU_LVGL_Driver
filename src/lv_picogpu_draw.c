@@ -682,15 +682,68 @@ static void image_cb(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, const 
     LV_UNUSED(sup);
     lv_area_t a;
     if(!lv_area_intersect(&a, seen, &t->clip_area)) return;
-    if(decoder->decoded == NULL || special_image(dsc, decoder->decoded->header.cf) || !draw_pixels(t, dsc, decoder->decoded, coords, &a, true)) {
+    const lv_draw_buf_t * src = decoder->decoded;
+    /*Some formats are decoded row by row, always into the same buffer*/
+    const bool whole = src && src->header.w == dsc->header.w && src->header.h == dsc->header.h;
+    if(src == NULL || special_image(dsc, src->header.cf) || !draw_pixels(t, dsc, src, coords, &a, whole)) {
         image_failed = true;
     }
+}
+
+/*Images of two colors, like QR codes: a rectangle in one of them, and the other one
+ *through a mask. Returns false if it is not such an image, or a transformed one.*/
+static bool draw_two_colors(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, const lv_area_t * coords)
+{
+    if(dsc->header.cf != LV_COLOR_FORMAT_I1 || lv_image_src_get_type(dsc->src) != LV_IMAGE_SRC_VARIABLE) return false;
+    if(dsc->tile || dsc->rotation || dsc->scale_x != LV_SCALE_NONE || dsc->scale_y != LV_SCALE_NONE) return false;
+    if(dsc->header.flags & LV_IMAGE_FLAGS_COMPRESSED) return false;
+    const lv_image_dsc_t * src = dsc->src;
+    const uint32_t w = src->header.w, h = src->header.h, row = (w + 1) / 2;
+    const uint32_t stride = src->header.stride ? src->header.stride : (w + 7) / 8;
+    lv_color32_t color[2]; /*first in the data, then the bits*/
+    memcpy(color, src->data, sizeof(color));
+    const uint8_t * bits = src->data + sizeof(color);
+    lv_area_t seen;
+    if(!lv_area_intersect(&seen, coords, &t->clip_area)) return true;
+
+    const uint32_t size[2] = { w, h };
+    const uint64_t key = pg_hash(pg_hash(PG_HASH_START, size, sizeof(size)), bits, stride * h);
+    uint32_t at = pg_vram_find(key, NULL);
+    if(at == PG_NO_VRAM) {
+        uint8_t * line = malloc(row);
+        if(line) at = pg_vram_add(key, row * h, NULL);
+        for(uint32_t y = 0; y < h && at != PG_NO_VRAM; y++) {
+            memset(line, 0, row);
+            for(uint32_t x = 0; x < w; x++) {
+                if(bits[y * stride + x / 8] >> (7 - x % 8) & 1) line[x / 2] |= x % 2 ? 0x0F : 0xF0;
+            }
+            pg_vram_upload(at + y * row, line, row);
+        }
+        free(line);
+        if(at == PG_NO_VRAM) return false;
+    }
+    const uint8_t opa = pg_opa(dsc->opa);
+    if(color[0].alpha) {
+        /*Where the other color comes on top this must not shine through*/
+        if(pg_mix(color[1].alpha, opa) != 255) return false;
+        pg_rect(&seen, &seen, lv_color_to_u16(lv_color_make(color[0].red, color[0].green, color[0].blue)), pg_mix(color[0].alpha, opa));
+    }
+    if(color[1].alpha) {
+        gpu_image_t img = {
+            .w = (uint16_t)w, .h = (uint16_t)h, .offset = at, .src_w = (uint16_t)w, .src_h = (uint16_t)h, .stride = (uint16_t)row,
+            .format = GPU_IMAGE_A4, .opacity = pg_mix(color[1].alpha, opa), .color = lv_color_to_u16(lv_color_make(color[1].red, color[1].green, color[1].blue)),
+        };
+        const lv_area_t area = { coords->x1, coords->y1, coords->x1 + (int32_t)w - 1, coords->y1 + (int32_t)h - 1 };
+        pg_image(&img, &area, &seen);
+    }
+    return true;
 }
 
 static void draw_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, const lv_area_t * coords)
 {
     if(dsc->opa <= LV_OPA_MIN) return;
     image_failed = special_image(dsc, (lv_color_format_t)dsc->header.cf);
+    if(!image_failed && draw_two_colors(t, dsc, coords)) return;
     if(!image_failed) {
         if(dsc->tile) lv_draw_image_tiled_helper(t, dsc, coords, image_cb, NULL);
         else lv_draw_image_normal_helper(t, dsc, coords, image_cb, NULL);

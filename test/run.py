@@ -18,8 +18,8 @@ a = ap.parse_args()
 
 # LVGL blends 32-bit pixels with other formulas than 16-bit ones, and where it samples
 # scaled and rotated images depends a little on the size of its buffer
-LIMITS = {"images": (2300, 160), "widgets": (700, 40), "crowded": (700, 130)}
-SCENES = ("shapes", "shadows", "texts", "images", "widgets", "crowded")
+LIMITS = {"indexed": (700, 0), "images": (2300, 160), "widgets": (700, 40), "crowded": (700, 130)}
+SCENES = ("shapes", "shadows", "texts", "indexed", "images", "widgets", "crowded")
 
 exe = harness.build("widgets", a.lvgl, a.picogpu, harness.HERE, [harness.HERE / "widgets.c"])
 names = [f"{theme}-{scene}-{i}" for theme in ("dark", "light") for scene in SCENES for i in range(6)]
