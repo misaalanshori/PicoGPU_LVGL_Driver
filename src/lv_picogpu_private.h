@@ -30,6 +30,7 @@ typedef struct {
     bool clipped;               /**< a clip rectangle is set on the GPU... */
     lv_area_t clip;             /**< ...this one */
 
+    bool suspended;             /**< the program has the GPU */
     uint32_t refresh_id;        /**< counts refreshes, never 0 */
     lv_timer_t * check_timer;
     uint32_t errors_seen;

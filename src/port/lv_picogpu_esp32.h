@@ -32,6 +32,13 @@ const lv_picogpu_port_t * lv_picogpu_esp32_init(const lv_picogpu_esp32_config_t 
 /** Pictures that the display has shown since the init function (60 per second) */
 uint32_t lv_picogpu_esp32_frame_count(void);
 
+/** When the last one was finished, from esp_timer_get_time() */
+int64_t lv_picogpu_esp32_frame_time(void);
+
+/** Pull the GPU's RESET pin and wait until it answers. For a program that has called
+ * lv_picogpu_suspend(). */
+bool lv_picogpu_esp32_reset(void);
+
 /** The SPI clock in use */
 uint32_t lv_picogpu_esp32_clock(void);
 

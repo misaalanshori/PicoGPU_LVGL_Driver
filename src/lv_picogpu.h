@@ -51,6 +51,15 @@ void lv_picogpu_set_dither(bool on);
  * its contents are gone; lv_picogpu_stats_t.restarts tells. */
 uint32_t lv_picogpu_reserved(void);
 
+/** Stop drawing: the program has the GPU for itself until lv_picogpu_resume(), with
+ * any profile and all of VRAM. LVGL goes on, but its picture does not change. The host
+ * SDK sends each command at once then, unless the program calls gpu_batch_begin(). */
+void lv_picogpu_suspend(void);
+
+/** Set the display's profile again and draw everything.
+ * @return false if the GPU does not answer. The display comes back when it does. */
+bool lv_picogpu_resume(void);
+
 /** Counters since the start, for tuning and tests */
 typedef struct {
     uint32_t refreshes;

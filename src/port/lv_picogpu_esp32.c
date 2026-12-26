@@ -15,6 +15,7 @@
 #include "esp_attr.h"
 #include "esp_log.h"
 #include "esp_rom_sys.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include <string.h>
@@ -27,6 +28,7 @@ static spi_transaction_t in_flight;
 static bool flying;
 static uint32_t clock_hz;
 static volatile uint32_t frames;
+static volatile int64_t frame_time;
 static SemaphoreHandle_t mutex;
 
 DMA_ATTR static uint8_t buffers[2][(GPU_BATCH_MAX + 3) & ~3u];
@@ -43,6 +45,7 @@ static void IRAM_ATTR te_isr(void * arg)
 {
     (void)arg;
     frames++;
+    frame_time = esp_timer_get_time();
 }
 
 /*=====================
@@ -211,10 +214,7 @@ const lv_picogpu_port_t * lv_picogpu_esp32_init(const lv_picogpu_esp32_config_t 
     set_write_clock(2000000);
 
     /*A known state, also if only the ESP32 has been restarted*/
-    gpio_set_level(cfg.reset, 0);
-    esp_rom_delay_us(200);
-    gpio_set_level(cfg.reset, 1);
-    if(!gpu_wait_ready(15000)) {
+    if(!lv_picogpu_esp32_reset()) {
         ESP_LOGE(TAG, "no answer from the GPU: check its power and the wires");
         return NULL;
     }
@@ -229,6 +229,19 @@ const lv_picogpu_port_t * lv_picogpu_esp32_init(const lv_picogpu_esp32_config_t 
     gpio_install_isr_service(0); /*it is no problem if the application did already*/
     gpio_isr_handler_add(cfg.te, te_isr, NULL);
     return &port;
+}
+
+bool lv_picogpu_esp32_reset(void)
+{
+    gpio_set_level(cfg.reset, 0);
+    esp_rom_delay_us(200);
+    gpio_set_level(cfg.reset, 1);
+    return gpu_wait_ready(15000); /*if both boards were switched on together it is still booting*/
+}
+
+int64_t lv_picogpu_esp32_frame_time(void)
+{
+    return frame_time;
 }
 
 uint32_t lv_picogpu_esp32_frame_count(void)

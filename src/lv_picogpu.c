@@ -116,7 +116,7 @@ lv_display_t * lv_picogpu_create(const lv_picogpu_port_t * port, const lv_picogp
 void lv_picogpu_set_dither(bool on)
 {
     pg.config.dither = on;
-    if(pg.disp == NULL) return;
+    if(pg.disp == NULL || pg.suspended) return;
     lv_picogpu_lock();
     gpu_set_dither_mode(on ? 2 : 0);
     lv_picogpu_unlock();
@@ -128,7 +128,7 @@ static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * px_m
 {
     LV_UNUSED(px_map);
     lv_picogpu_lock();
-    if(pg.target_set) {
+    if(pg.target_set && !pg.suspended) {
         pg_clip(&pg.chunk);
         gpu_set_render_target_screen();
         const gpu_image_t img = {
@@ -184,6 +184,33 @@ static void check_gpu(void)
         pg.stats.restarts++;
         redraw_all();
     }
+}
+
+void lv_picogpu_suspend(void)
+{
+    if(pg.disp == NULL || pg.suspended) return;
+    lv_display_enable_invalidation(pg.disp, false);
+    lv_timer_pause(lv_display_get_refr_timer(pg.disp));
+    lv_timer_pause(pg.check_timer);
+    lv_picogpu_lock();
+    gpu_batch_end();
+    pg.suspended = true;
+    lv_picogpu_unlock();
+}
+
+bool lv_picogpu_resume(void)
+{
+    if(pg.disp == NULL || !pg.suspended) return true;
+    lv_picogpu_lock();
+    gpu_batch_end(); /*the program's*/
+    const bool ok = configure(); /*if not, check_gpu() tries again and again*/
+    pg.suspended = false;
+    lv_picogpu_unlock();
+    lv_display_enable_invalidation(pg.disp, true);
+    lv_timer_resume(pg.check_timer);
+    lv_timer_resume(lv_display_get_refr_timer(pg.disp));
+    redraw_all();
+    return ok;
 }
 
 static void refresh_cb(lv_event_t * e)
