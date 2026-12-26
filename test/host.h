@@ -1,6 +1,7 @@
 #pragma once
 /* Runs an LVGL program with either renderer and records what the screen shows:
- *   program sw|gpu OUT      frames of 640 x 360 RGB332 pixels, one after another */
+ *   program sw|gpu OUT      frames of RGB332 pixels, one after another
+ * They are 640 wide and HOST_HEIGHT high, 360 if that is not defined. */
 #include "lvgl.h"
 
 void host_open(int argc, char **argv);

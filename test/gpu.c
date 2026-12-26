@@ -26,15 +26,17 @@ void display_rp2350_wait_beam(int y0, int y1) { (void)y0; (void)y1; }
 static uint8_t screen[640 * 480], vram[128 * 1024];
 static uint8_t wire[GPU_BATCH_MAX], reply[64];
 static uint32_t wired, replied, errors, profile = 0xFF;
+static bool foreign; /* another profile than LVGL's: its drawing is not looked at */
 test_gpu_stats_t test_gpu_stats;
 int test_gpu_damage; /* 1: lose the next transfer; 2: reset */
 
 static void die(const char *what, int n) { printf("GPU: %s (%d)\n", what, n); exit(2); }
 
 static void answer(uint32_t v, uint8_t len) {
+    const uint32_t data[3] = { v };
     reply[0] = 0xA5;
     reply[1] = len;
-    memcpy(reply + 2, &v, len);
+    memcpy(reply + 2, data, len);
     uint16_t crc = 0xFFFF;
     for (int i = 1; i < 2 + len; i++) {
         crc ^= (uint16_t)(reply[i] << 8);
@@ -55,8 +57,10 @@ static void execute(uint8_t op, const uint8_t *p, uint16_t len) {
         case GPU_OP_GET_LINK_ERRORS:  answer(errors, 4); return;
         case GPU_OP_GET_STATUS:       answer(g_state.last_error, 1); return;
         case GPU_OP_SYSTEM_CONFIG:
+            if (p[0] > GPU_PROFILE_640x360_SINGLE && p[0] != GPU_PROFILE_320x240_16BPP && p[0] != GPU_PROFILE_320x180_16BPP) return;
             profile = p[0];
-            if (profile != GPU_PROFILE_640x480_SINGLE) die("profile", p[0]);
+            foreign = profile != GPU_PROFILE_640x480_SINGLE || p[1];
+            test_gpu_stats.foreign += foreign;
             memset(&g_state, 0, sizeof g_state);
             memset(screen, 0, sizeof screen);
             memset(vram, 0xA5, sizeof vram);
@@ -67,6 +71,16 @@ static void execute(uint8_t op, const uint8_t *p, uint16_t len) {
             scissor_init();
             return;
         default: break;
+    }
+    if (op == GPU_OP_SOFT_RESET) { profile = 0xFF; return; }
+    switch (op) { /* of no interest to LVGL */
+        case GPU_OP_GET_VRAM_USED: case GPU_OP_GET_SRAM_FREE: answer(0, 4); return;
+        case GPU_OP_VRAM_ALLOC_NAMED: case GPU_OP_VRAM_LOOKUP: answer(0xFFFFFFFF, 4); return;
+        case GPU_OP_GET_FRAME_STATS: case GPU_OP_GET_AUDIO_STATE: answer(0, 8); return;
+        case GPU_OP_GET_VM_STATE:      answer(0, 2); return;
+        case GPU_OP_GET_EVENTS:        answer(0, 1); return;
+        case GPU_OP_GET_FONT_METADATA: answer(0x00080008, 7); return;
+        default: if (foreign && op < 0xE0) return; break;
     }
     if (profile == 0xFF) return; /* not configured */
     switch (op) {

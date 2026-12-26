@@ -2,6 +2,7 @@
  * that it leaves to LVGL. */
 #include "host.h"
 #include "gpu.h"
+#include "lv_picogpu.h"
 #include "lvgl_private.h"
 #include <math.h>
 #include <stdio.h>
@@ -196,6 +197,14 @@ static void crowded(void) {
 /* The transfers in which the third and fifth step are drawn get lost */
 static void crowded_step(int i) {
     lv_obj_scroll_to_y(scr(), i * 7, LV_ANIM_OFF);
+    if (host_gpu && i == 1) { /* the program uses the GPU for something else */
+        lv_picogpu_suspend();
+        gpu_system_config(GPU_PROFILE_320x240_DOUBLE, GPU_RESERVE_VM_NO);
+        lv_obj_invalidate(scr());
+        host_run(100);
+        gpu_fill_screen(0x55);
+        if (!lv_picogpu_resume()) printf("resume failed\n");
+    }
     if (host_gpu && i == 2) test_gpu_damage = 1;
     if (host_gpu && i == 4) test_gpu_damage = 2;
 }

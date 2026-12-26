@@ -6,7 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { W = 640, H = 360 };
+#ifndef HOST_HEIGHT
+#define HOST_HEIGHT 360
+#endif
+enum { W = 640, H = HOST_HEIGHT, TOP = (480 - H) / 2 };
 bool host_gpu;
 static FILE *out;
 static uint32_t now;
@@ -70,8 +73,8 @@ void host_run(uint32_t ms) {
 void host_record(void) {
     if (!host_gpu) { fwrite(sw_screen, 1, sizeof sw_screen, out); return; }
     const uint8_t *s = test_gpu_screen();
-    for (int i = 0; i < 640 * 60; i++) if (s[i] || s[640 * 420 + i]) { printf("drawn outside of LVGL's screen\n"); exit(1); }
-    fwrite(s + 640 * 60, 1, W * H, out);
+    for (int i = 0; i < 640 * TOP; i++) if (s[i] || s[640 * (TOP + H) + i]) { printf("drawn outside of LVGL's screen\n"); exit(1); }
+    fwrite(s + 640 * TOP, 1, W * H, out);
 }
 
 void host_finish(void) {

@@ -4,7 +4,7 @@ import concurrent.futures as cf, hashlib, os, pathlib, shutil, subprocess, sys
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
 OUT = HERE / "out"
-W, H = 640, 360
+W = 640
 # 32 bits, like the microcontroller: LVGL's memory pool then holds as much as there
 TARGET = ["-target", "x86-windows-gnu" if os.name == "nt" else "x86-linux-musl"]
 
@@ -56,7 +56,7 @@ def build(name, lvgl, picogpu, conf_dir, sources, flags=()):
     return exe
 
 
-def compare(exe, tolerance, names=None, shots=False):
+def compare(exe, tolerance, names=None, shots=False, H=360):
     """Runs both renderers. tolerance: by the scene's name, how many pixels may
     differ by one step in a channel, and how many by more. Others may not differ.
     names: of the pictures; None if the program prints them as "PICTURE name"."""
