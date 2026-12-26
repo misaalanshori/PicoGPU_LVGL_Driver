@@ -56,15 +56,19 @@ def build(name, lvgl, picogpu, conf_dir, sources, flags=()):
     return exe
 
 
-def compare(exe, tolerance, names, shots=False, args=()):
+def compare(exe, tolerance, names=None, shots=False):
     """Runs both renderers. tolerance: by the scene's name, how many pixels may
-    differ by one step in a channel, and how many by more. Others may not differ."""
+    differ by one step in a channel, and how many by more. Others may not differ.
+    names: of the pictures; None if the program prints them as "PICTURE name"."""
     from PIL import Image
     files = {k: OUT / f"{exe.stem}-{k}.bin" for k in ("sw", "gpu")}
     with cf.ThreadPoolExecutor(2) as ex:
-        results = dict(zip(files, ex.map(lambda k: run([exe, k, files[k], *args]), files)))
+        results = dict(zip(files, ex.map(lambda k: run([exe, k, files[k]]), files)))
     for k, (code, text) in results.items():
-        print(f"[{k}] {text.strip()}")
+        lines = text.strip().splitlines()
+        found = [l.split(maxsplit=1)[1] for l in lines if l.startswith("PICTURE ")]
+        print(f"[{k}]", *[l for l in lines if not l.startswith(("PICTURE ", "[main]", "[demo]", "[pipes]", "[water]", "[game]", "[timer]", "[audio]", "[serial]")) and l], sep="\n  ")
+        names = names or found
         if code:
             print(f"FAIL: the {k} run ended with code {code}")
             return False
@@ -82,7 +86,8 @@ def compare(exe, tolerance, names, shots=False, args=()):
     worst = {}
     for i, name in enumerate(names):
         x, y = a[i * W * H:(i + 1) * W * H], b[i * W * H:(i + 1) * W * H]
-        scene = name.split("-")[1] if "-" in name else name
+        parts = name.split("-")
+        scene = next((p for p in parts if p in tolerance), parts[0])
         far = near = 0
         if x != y:
             for p, q in zip(x, y):

@@ -34,14 +34,15 @@ static uint8_t *send(uint8_t *buf, uint32_t len) {
 
 static void print(lv_log_level_t level, const char *text) { (void)level; fputs(text, stdout); }
 
-void host_start(int argc, char **argv) {
+void host_open(int argc, char **argv) {
     if (argc != 3) { printf("usage: %s sw|gpu OUT\n", argv[0]); exit(2); }
     host_gpu = strcmp(argv[1], "gpu") == 0;
     out = fopen(argv[2], "wb");
     if (!out) { printf("cannot write %s\n", argv[2]); exit(2); }
-    lv_init();
+}
+
+void host_display(void) {
     lv_log_register_print_cb(print);
-    lv_tick_set_cb(tick);
     if (host_gpu) {
         const lv_picogpu_port_t port = { .buffer = batch[0], .buffer_size = GPU_BATCH_MAX, .send = send };
         const lv_picogpu_config_t config = { .profile = GPU_PROFILE_640x480_SINGLE, .hor_res = W, .ver_res = H };
@@ -53,6 +54,13 @@ void host_start(int argc, char **argv) {
         lv_display_set_flush_cb(d, sw_flush);
         lv_display_set_buffers(d, buf, NULL, (uint32_t)(W * rows * 2), LV_DISPLAY_RENDER_MODE_PARTIAL);
     }
+}
+
+void host_start(int argc, char **argv) {
+    host_open(argc, argv);
+    lv_init();
+    lv_tick_set_cb(tick);
+    host_display();
 }
 
 void host_run(uint32_t ms) {
