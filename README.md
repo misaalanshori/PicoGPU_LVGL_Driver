@@ -53,8 +53,18 @@ helps with what the GPU cannot do.
 At the start the driver measures the wires and takes the fastest SPI clock without
 errors, up to 40 MHz.
 
-For your own drawing or sound next to LVGL, call the PicoGPU functions (`gpu_*`)
-between `lv_picogpu_lock()` and `lv_picogpu_unlock()`.
+For sound or uploads next to LVGL, call the PicoGPU functions (`gpu_*`) between
+`lv_picogpu_lock()` and `lv_picogpu_unlock()`. `reserve` in the configuration keeps a part
+of the GPU's memory for you.
+
+To draw something without LVGL, for example in another video profile, borrow the GPU:
+
+```c
+lv_picogpu_suspend();
+gpu_system_config(GPU_PROFILE_320x240_DOUBLE, GPU_RESERVE_VM_NO);
+// draw whatever you like
+lv_picogpu_resume();   // LVGL's picture comes back
+```
 
 ## What the GPU does
 
@@ -64,6 +74,7 @@ between `lv_picogpu_lock()` and `lv_picogpu_unlock()`.
 | Text | Each letter is sent once and stays in the GPU's memory; then 10 bytes per letter |
 | Rounded corners, borders, shadows | LVGL computes a small example of the shape once. The GPU draws the corners from it and fills the rest |
 | Images and layers, also scaled, rotated or transparent | Sent once, and again only the rows whose pixels changed. The GPU scales, rotates and blends |
+| QR codes and other images of two colors | A rectangle, and the second color through a mask that is sent once |
 | Lines, arcs, triangles, gradients, masks | LVGL computes the shape, the GPU blends it |
 
 An area is put together out of sight in the GPU's memory, then copied to the screen
