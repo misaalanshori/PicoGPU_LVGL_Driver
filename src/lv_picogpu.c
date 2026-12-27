@@ -270,7 +270,7 @@ static void draw_rest(void)
  * Several areas in one pass
  *--------------------------------------------------*/
 
-/*What a pass takes, in tenths of a millisecond on an ESP32-S3*/
+/*What a pass takes on an ESP32-S3, in hundredths of a millisecond*/
 #define PASS    50u /*itself*/
 #define REACHED 3u  /*each widget that LVGL looks at*/
 #define DRAWN   15u /*and each one that it draws*/

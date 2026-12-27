@@ -32,8 +32,10 @@ typedef struct {
                               * put together off-screen. README.md lists good ones. */
     int32_t hor_res;         /**< Size of LVGL's screen. If the profile has a larger one, */
     int32_t ver_res;         /**< it is shown in the middle of a black screen. */
-    uint32_t surface_size;   /**< Bytes of VRAM in which areas are drawn; 0: half of it. The rest
-                              * keeps letters, corners, shadows and images. */
+    uint32_t surface_size;   /**< Bytes of VRAM in which the picture is put together, some rows at a
+                              * time; 0: half of it. The rest keeps letters, corners, shadows and
+                              * images. With less than half, more of them stay there, but more
+                              * moving things are cut by the display. */
     uint32_t reserve;        /**< Bytes at the end of VRAM that the driver leaves to you, for
                               * example for sound. See lv_picogpu_reserved(). */
     bool dither;             /**< Spread the rounding of colors, on profiles with fewer than 65,536 */
@@ -74,7 +76,7 @@ bool lv_picogpu_resume(void);
 /** Counters since the start, for tuning and tests */
 typedef struct {
     uint32_t refreshes;
-    uint32_t areas;          /**< drawn off-screen and copied */
+    uint32_t areas;          /**< bands of rows that were drawn off-screen and copied */
     uint32_t tasks;          /**< LVGL draw tasks */
     uint32_t slow_tasks;     /**< tasks for which LVGL computed the pixels, and the GPU only blended */
     uint32_t vram_hits;      /**< things found in VRAM... */

@@ -87,6 +87,44 @@ const lv_picogpu_config_t config = {
 };
 ```
 
+## Make it faster
+
+On an ESP32-S3 it is mostly the CPU that sets the pace, because LVGL looks up styles and
+lays out text for every picture. Two things help a lot.
+
+**Fast code.** The program runs from flash through a cache of 16 KB, but LVGL's most used
+functions are several times that. A build script puts them into RAM:
+
+```ini
+extra_scripts = post:../PicoGPU_LVGL_Driver/tools/fast_code.py
+custom_fast_code = 24        ; KB of RAM
+```
+
+| Time for one picture | Before 1.3.0 | 1.3.0 | with 24 KB of fast code | with 48 KB |
+|---|---:|---:|---:|---:|
+| 12 numbers change | 29.4 ms | 19.6 | 10.1 | 9.3 |
+| A page with 12 cards slides past | 41.4 ms | 24.4 | 14.2 | 13.3 |
+| LVGL's widgets demo | 89.6 ms | 56.0 | 37.5 | 35.4 |
+| Chart with 3 x 60 points | 70.4 ms | 9.2 | 8.7 | 8.5 |
+| 6 transparent cards | 112.5 ms | 21.2 | 10.3 | 10.1 |
+| Lists with round corners scroll | 76.8 ms | 33.9 | 15.6 | 14.5 |
+| Average of 28 scenes | 22.7 ms | 12.2 | 8.8 | 8.1 |
+
+Measured with `test/benchmark` on 640x480 with firmware 1.7.1, without waiting for the
+display. Leave enough RAM for the rest: Wi-Fi wants 30 KB or more.
+
+**Settings in `lv_conf.h`:**
+
+| | |
+|---|---|
+| `LV_OBJ_STYLE_CACHE 1` | Up to 10 % less time, for 8 bytes per widget |
+| `LV_DRAW_LAYER_SIMPLE_BUF_SIZE (100 * 1024)` | Up to 30 % less for transparent widgets: LVGL draws them in fewer pieces. The GPU draws these, so the memory is only needed if it cannot |
+
+The driver itself uses about 35 KB of RAM, and its list of commands grows to 32 KB if a
+picture needs that. `list_size` in the configuration sets another limit.
+
+## Borrow the GPU
+
 To draw something without LVGL, for example in another video profile, borrow the GPU:
 
 ```c
@@ -102,16 +140,28 @@ lv_picogpu_resume();   // LVGL's picture comes back
 |---|---|
 | Rectangles, with opacity | One command each |
 | Text | Each letter is sent once and stays in the GPU's memory; then 10 bytes per letter |
+| Dots, knobs, short lines, rings | Like letters |
 | Rounded corners, borders, shadows | LVGL computes a small example of the shape once. The GPU draws the corners from it and fills the rest |
-| Images and layers, also scaled, rotated or transparent | Sent once, and again only the rows whose pixels changed. The GPU scales, rotates and blends |
+| Horizontal and vertical gradients | One line of colors is sent once, and the GPU stretches it |
+| Images, also scaled, rotated or transparent | Sent once, and again only the rows whose pixels changed. Of large images only the strips that can be seen. The GPU scales, rotates and blends |
+| Images with round corners or another color | LVGL computes them once, then they are images like others |
 | QR codes and other images of two colors | A rectangle, and the second color through a mask that is sent once |
-| Lines, arcs, triangles, gradients, masks | LVGL computes the shape, the GPU blends it |
+| Transparent widgets, round corners that cut off what is inside | The GPU draws the widget on a copy of what is behind it, and blends that over the original |
+| Rotated and scaled widgets | LVGL draws the widget once. As long as only its angle or size changes, the GPU turns what it has |
+| Moving arcs, long diagonal lines, triangles, other gradients | LVGL computes the shape, the GPU blends it |
 
-An area is put together out of sight in the GPU's memory, then copied to the screen
-while the display is elsewhere. So nothing flickers, even though the profile with 640x480
-has room for only one picture. The memory next to it holds about 50 rows, so when
-something large moves, its parts can be one picture apart. `lv_picogpu_config_t` can
+LVGL goes through its widgets once for each picture. What it draws becomes a list of
+commands, which is then played for a band of some 50 rows at a time: each band is put
+together out of sight in the GPU's memory and copied to the screen while the display is
+elsewhere. So nothing flickers, even though the profile with 640x480 has room for only one
+picture. If several places change, LVGL draws the whole area around them in one pass if that
+is less work, and only the bands of these places are played.
+
+When something large moves, its bands can be one picture apart. `lv_picogpu_config_t` can
 switch the waiting off (`allow_tearing`) and spread rounding errors of colors (`dither`).
+
+If a picture needs more memory than there is, LVGL gets smaller areas for a while. That is
+slower but looks the same. `spills` in `lv_picogpu_get_stats()` counts these cases.
 
 The driver notices when a transfer was damaged on the wires or the GPU was reset, and
 draws everything again. `lv_picogpu_get_stats()` counts such events and shows how much
@@ -129,25 +179,42 @@ an `lv_picogpu_port_t` with a buffer. `test/host.c` is the shortest example,
 ## Test
 
 No hardware needed. The test compiles the driver, LVGL and the drawing code of the
-PicoGPU firmware for your PC, draws several hundred things with the driver and with
-LVGL's own renderer, and compares the pictures. It also loses transfers and resets the
-GPU in between.
+PicoGPU firmware for your PC, draws with the driver and with LVGL's own renderer, and
+compares the pictures: screens full of widgets, the scenes of the benchmark, and random
+widgets with random styles, also with far too little memory. It also loses transfers and
+resets the GPU in between.
 
 ```powershell
 python test/run.py --lvgl ..\PicoGPU_LVGL_Demo\.pio\libdeps\esp32s3\lvgl
+python test/run.py --lvgl ... --seeds 1000-1200   # other random widgets
 ```
 
 Needs `PicoGPU` next to this folder, [Zig](https://ziglang.org), and Python with Pillow.
-Shapes, shadows and text come out identical. Scaled and rotated images differ in some
-pixels by one step of color, because LVGL's own result depends on the size of its buffer.
+Shapes, shadows and text come out identical. Transparent widgets can be off by one step of
+color, because LVGL mixes theirs with more bits. Scaled and rotated images differ in some
+pixels: LVGL's own result depends on the size of its buffer.
+
+The benchmark runs on the board. It shows LVGL's own benchmark and more, and prints the time
+for one picture of each scene, how much of it the ESP32 works, and with `--profile` in which
+functions:
+
+```powershell
+pio run -d test/benchmark -t upload
+python test/benchmark/run.py --save before.txt
+python test/benchmark/run.py --compare before.txt
+```
 
 ## Files
 
 | File | Contents |
 |---|---|
 | `src/lv_picogpu.h` | Everything a program needs |
-| `src/lv_picogpu.c` | Display, copying to the screen, recovery |
+| `src/lv_picogpu.c` | Display, how much LVGL draws at a time, recovery |
 | `src/lv_picogpu_draw.c` | Drawing tasks to GPU commands |
+| `src/lv_picogpu_layer.c` | Transparent and transformed widgets |
+| `src/lv_picogpu_list.c` | The list of commands, and playing it band by band |
 | `src/lv_picogpu_blend.c` | Shapes that LVGL computes and the GPU blends |
 | `src/lv_picogpu_vram.c` | What is kept in the GPU's memory |
 | `src/port/` | ESP32-S3: SPI with DMA, link test, frame counter |
+| `tools/fast_code.py` | LVGL's most used functions into RAM |
+| `test/benchmark/` | How fast it is |

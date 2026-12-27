@@ -36,7 +36,7 @@ typedef struct {
     uint16_t w, h_, src_w, src_h, stride;
     uint8_t flags, cut;      /*cut: something of the image lies outside of the rows and columns above*/
     uint32_t offset;
-    gpu_transform_t transform; /*only with GPU_IMAGE_TRANSFORMED*/
+    gpu_transform_t transform; /*only with TRANSFORMED in the flags*/
 } image_t;
 #define TRANSFORMED 0x80u
 
