@@ -11,3 +11,4 @@ void host_run(uint32_t ms);   /* let time pass; LVGL works every 5 ms */
 void host_record(void);       /* append the screen to OUT */
 void host_finish(void);
 extern bool host_gpu;
+extern bool host_always_alpha; /* see FIXES in harness.py */

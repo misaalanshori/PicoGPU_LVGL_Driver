@@ -44,6 +44,8 @@ bool pg_layer_is_ours(lv_layer_t * layer)
     if(root != pg.disp->layer_head || root->color_format != PG_COLOR_FORMAT) return false;
     if(layer->color_format != LV_COLOR_FORMAT_ARGB8888 && layer->color_format != LV_COLOR_FORMAT_RGB565) return false;
     if(layer->user_data == NULL) {
+        /*What is in a layer that LVGL's renderer already has goes there too*/
+        if(layer->parent != root && (held_of(layer->parent) == NULL || held_of(layer->parent)->state != HELD)) return false;
         held_t * h = calloc(1, sizeof(held_t));
         if(h) h->limit = MANY_TASKS;
         layer->user_data = h;
@@ -59,6 +61,31 @@ void pg_layer_deleted(lv_layer_t * layer)
     layer->user_data = NULL;
 }
 
+static lv_layer_t * inner_layer(const lv_draw_task_t * t)
+{
+    return (lv_layer_t *)((lv_draw_image_dsc_t *)t->draw_dsc)->src;
+}
+
+/*LVGL deletes a layer together with the task that draws it, but not what is left in it: the
+ *layer's own tasks, and further layers. So those have to go first.*/
+static void end_inner_layer(lv_draw_task_t * t)
+{
+    lv_draw_dispatch_layer(pg.disp, inner_layer(t));
+}
+
+/*Nothing of a layer has to be drawn any more*/
+static void finish(lv_layer_t * layer)
+{
+    for(lv_draw_task_t * t = layer->draw_task_head; t; t = t->next) {
+        if(t->type == LV_DRAW_TASK_TYPE_LAYER) {
+            finish(inner_layer(t));
+            end_inner_layer(t);
+        }
+        t->state = LV_DRAW_TASK_STATE_FINISHED;
+    }
+    if(held_of(layer)) held_of(layer)->state = DRAWN;
+}
+
 /*---------------------------------------------------
  * LVGL's renderer
  *--------------------------------------------------*/
@@ -68,7 +95,7 @@ static void to_host(lv_layer_t * layer)
     if(h == NULL || h->state != HELD) return;
     h->state = HOST;
     for(lv_draw_task_t * t = layer->draw_task_head; t; t = t->next) {
-        if(t->type == LV_DRAW_TASK_TYPE_LAYER) to_host((lv_layer_t *)((lv_draw_image_dsc_t *)t->draw_dsc)->src);
+        if(t->type == LV_DRAW_TASK_TYPE_LAYER) to_host(inner_layer(t));
         if(t->state != LV_DRAW_TASK_STATE_WAITING && t->state != LV_DRAW_TASK_STATE_BLOCKED) continue;
         t->preference_score = 100;
         t->preferred_draw_unit_id = 0;
@@ -146,8 +173,7 @@ static void draw_on_gpu(const lv_draw_task_t * task)
     for(lv_draw_task_t * t = layer->draw_task_head; t; t = t->next) {
         if(t->type == LV_DRAW_TASK_TYPE_LAYER) {
             draw_on_gpu(t);
-            /*LVGL deletes the inner layer together with this task. Its own tasks have to go first.*/
-            lv_draw_dispatch_layer(pg.disp, (lv_layer_t *)((lv_draw_image_dsc_t *)t->draw_dsc)->src);
+            end_inner_layer(t);
         }
         else if(t->type == LV_DRAW_TASK_TYPE_MASK_RECTANGLE) mask = t->draw_dsc;
         else if(visible) {
@@ -266,12 +292,6 @@ static bool is_next(const lv_layer_t * parent, const lv_draw_task_t * task)
     return true;
 }
 
-static void finish(lv_layer_t * layer)
-{
-    for(lv_draw_task_t * t = layer->draw_task_head; t; t = t->next) t->state = LV_DRAW_TASK_STATE_FINISHED;
-    held_of(layer)->state = DRAWN;
-}
-
 int32_t pg_layer_dispatch(lv_layer_t * layer)
 {
     held_t * h = held_of(layer);
@@ -293,7 +313,7 @@ int32_t pg_layer_dispatch(lv_layer_t * layer)
     if(layer->parent->parent) return LV_DRAW_UNIT_IDLE; /*the outer one decides*/
 
     lv_draw_task_t * task = layer->parent->draw_task_head;
-    while(task && !(task->type == LV_DRAW_TASK_TYPE_LAYER && ((lv_draw_image_dsc_t *)task->draw_dsc)->src == layer)) task = task->next;
+    while(task && !(task->type == LV_DRAW_TASK_TYPE_LAYER && inner_layer(task) == layer)) task = task->next;
     if(task == NULL || layer->draw_task_head == NULL || !is_next(layer->parent, task)) return LV_DRAW_UNIT_IDLE;
 
     pg_list_begin(&pg.disp->layer_head->buf_area);

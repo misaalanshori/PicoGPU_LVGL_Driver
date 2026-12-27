@@ -144,6 +144,7 @@ static void change(void) {
 
 int main(int argc, char **argv) {
     host_start(argc, argv);
+    host_always_alpha = !host_gpu;
     int from = 1, to = 24;
     if (getenv("SEEDS")) sscanf(getenv("SEEDS"), "%d-%d", &from, &to);
     plain = getenv("PLAIN") != NULL;

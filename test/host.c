@@ -10,7 +10,7 @@
 #define HOST_HEIGHT 360
 #endif
 enum { W = 640, H = HOST_HEIGHT, TOP = (480 - H) / 2 };
-bool host_gpu;
+bool host_gpu, host_always_alpha;
 static FILE *out;
 static uint32_t now;
 static uint8_t sw_screen[W * H];

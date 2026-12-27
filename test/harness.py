@@ -9,10 +9,16 @@ W = 640
 TARGET = ["-target", "x86-windows-gnu" if os.name == "nt" else "x86-linux-musl"]
 
 
-# LVGL 9.5 leaves out transparent and transformed widgets of which exactly one row lies in
-# the area that it draws. Which rows these are depends on the size of its buffer, and that is
-# not the same for both renderers.
-FIXES = {"core/lv_refr.c": ("while(layer_area_act.y2 < layer_area_full.y2) {", "for(layer_area_act.y2--; layer_area_act.y2 < layer_area_full.y2;) {")}
+# Two things in LVGL 9.5 depend on the size of its buffer or on what was in memory before.
+# They are corrected here, or both renderers could not be compared:
+# - Transparent and transformed widgets of which exactly one row lies in the area that LVGL
+#   draws are left out.
+# - Some widgets count as covering everything although parts of them are transparent. Their
+#   layer is not cleared. With host_always_alpha there is always one with alpha values.
+FIXES = {"core/lv_refr.c": [
+    ("while(layer_area_act.y2 < layer_area_full.y2) {", "for(layer_area_act.y2--; layer_area_act.y2 < layer_area_full.y2;) {"),
+    ("bool area_need_alpha = bitmap_mask_src ||", "extern bool host_always_alpha; bool area_need_alpha = host_always_alpha || bitmap_mask_src ||"),
+]}
 
 
 def run(cmd, env=None):
@@ -51,13 +57,15 @@ def build_now(name, lvgl, picogpu, conf_dir, sources, flags=(), cpp=()):
     mine = [*base, f"-I{HERE}", f"-I{ROOT / 'src'}", f"-I{ROOT / 'src/host_sdk'}"]
     gpu = ["-O2", "-w", "-DFEATURE_TARGET_RP2350=1", "-DFEATURE_FPU_PRIMITIVES=1", f"-I{picogpu / 'include'}", f"-I{picogpu / 'src'}"]
     jobs = [(f, lib / (str(f.relative_to(lvgl)).replace(os.sep, "_") + ".o"), base) for f in sorted((lvgl / "src").rglob("*.c"))]
-    for path, (old, new) in FIXES.items():
+    for path, changes in FIXES.items():
         original = lvgl / "src" / path
         text, fixed = original.read_text(encoding="utf8"), lib / original.name
-        if text.count(old) != 1:
-            sys.exit(f"harness.py does not know this version of {path}")
+        for old, new in changes:
+            if text.count(old) != 1:
+                sys.exit(f"harness.py does not know this version of {path}")
+            text = text.replace(old, new)
         if not fixed.exists():
-            fixed.write_text(text.replace(old, new), encoding="utf8")
+            fixed.write_text(text, encoding="utf8")
         jobs = [(fixed, o, [*flags, f"-I{original.parent}"]) if f == original else (f, o, flags) for f, o, flags in jobs]
     jobs += [(f, obj / (f.name + ".o"), [*mine, *(cpp if f.suffix == ".cpp" else [])]) for f in [HERE / "host.c", *sources, *sorted((ROOT / "src").glob("*.c")), ROOT / "src/host_sdk/gpu_driver.c"]]
     jobs += [(HERE / "gpu.c", obj / "gpu.o", [*gpu, f"-I{HERE}", f"-I{ROOT / 'src/host_sdk'}"])]

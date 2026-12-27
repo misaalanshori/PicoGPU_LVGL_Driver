@@ -43,8 +43,9 @@ def scenes(say):
     return harness.compare(exe, SMALL, shots=a.shots, H=480, say=say)
 
 
-# Random widgets: how many pixels may be off by one step, and how many by more
-RANDOM = {"plain": (60000, 0), "random": (60000, 1500)}
+# Random widgets: how many pixels may be off by one step, and how many by more. A few always
+# are: they also change if LVGL's renderer gets another size of buffer.
+RANDOM = {"plain": (60000, 4), "random": (60000, 1500)}
 SCARCE = [("", {}), ("-vram", {"VRAM": "44000"}), ("-list", {"LIST": "1500"})]  # also with far too little memory
 
 
