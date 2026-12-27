@@ -125,12 +125,19 @@ static void to_host(lv_layer_t * layer)
     if(h == NULL || h->state != HELD) return;
     h->state = HOST;
     for(lv_draw_task_t * t = layer->draw_task_head; t; t = t->next) {
-        if(t->type == LV_DRAW_TASK_TYPE_LAYER) to_host(inner_layer(t));
         if(t->state != LV_DRAW_TASK_STATE_WAITING && t->state != LV_DRAW_TASK_STATE_BLOCKED) continue;
         t->preference_score = 100;
         t->preferred_draw_unit_id = 0;
         pg_ask_other_units(t);
-        if(t->preferred_draw_unit_id == 0) t->state = LV_DRAW_TASK_STATE_FINISHED;
+        const bool taken = t->preferred_draw_unit_id != 0; /*nobody can skew a widget, for example*/
+        if(t->type == LV_DRAW_TASK_TYPE_LAYER) {
+            if(taken) to_host(inner_layer(t));
+            else {
+                finish(inner_layer(t));
+                end_inner_layer(t);
+            }
+        }
+        if(!taken) t->state = LV_DRAW_TASK_STATE_FINISHED;
     }
     lv_draw_dispatch_request();
 }
@@ -322,6 +329,18 @@ static bool is_next(const lv_layer_t * parent, const lv_draw_task_t * task)
     return true;
 }
 
+/*Memory for a layer, unless it is the last that LVGL has: its renderer needs some more for
+ *what it draws, and stops for good if there is none.*/
+#define LEAVE (16u * 1024u)
+static bool get_memory(lv_layer_t * layer)
+{
+    lv_mem_monitor_t mem;
+    lv_mem_monitor(&mem);
+    const uint32_t need = lv_area_get_size(&layer->buf_area) * lv_color_format_get_size(layer->color_format);
+    if(mem.total_size != 0 && mem.free_size < need + LEAVE) return false; /*0: LVGL uses malloc()*/
+    return lv_draw_layer_alloc_buf(layer) != NULL;
+}
+
 int32_t pg_layer_dispatch(lv_layer_t * layer)
 {
     held_t * h = held_of(layer);
@@ -331,7 +350,7 @@ int32_t pg_layer_dispatch(lv_layer_t * layer)
         if(count < h->limit) return LV_DRAW_UNIT_IDLE;
         lv_mem_monitor_t mem;
         lv_mem_monitor(&mem);
-        if(mem.free_biggest_size == 0 || mem.free_biggest_size > 48u * 1024u) h->limit += MANY_TASKS; /*0: LVGL uses malloc()*/
+        if(mem.total_size == 0 || mem.free_biggest_size > 48u * 1024u) h->limit += MANY_TASKS; /*0: LVGL uses malloc()*/
         else {
             lv_layer_t * outer = layer;
             while(outer->parent->parent) outer = outer->parent;
@@ -370,11 +389,11 @@ int32_t pg_layer_dispatch(lv_layer_t * layer)
         lv_draw_dispatch_request();
         return 1;
     }
-    if(lv_draw_layer_alloc_buf(layer) == NULL && wanted != LV_COLOR_FORMAT_ARGB8888) {
+    if(!get_memory(layer) && wanted != LV_COLOR_FORMAT_ARGB8888) {
         /*There may be memory for half as much*/
         layer->color_format = wanted;
         h->key = 0;
-        if(lv_draw_layer_alloc_buf(layer)) lv_draw_buf_clear(layer->draw_buf, NULL);
+        if(get_memory(layer)) lv_draw_buf_clear(layer->draw_buf, NULL);
     }
     if(layer->draw_buf == NULL) {
         /*Another layer may give its memory back soon*/

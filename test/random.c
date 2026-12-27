@@ -1,7 +1,8 @@
 /* Random widgets with random styles, moved at random. Whatever the driver thinks up to
  * save time, the picture must be LVGL's.
  *   SEEDS=from-to   which ones, 1-24 if not given
- *   PLAIN=1         nothing transformed: no pixel may be off by more than one step */
+ *   PLAIN=1         nothing transformed: no pixel may be off by more than one step
+ *   ODD=1           also what the two renderers do differently, only to see that it goes on */
 #include "host.h"
 #include "lvgl_private.h"
 #include <stdio.h>
@@ -72,6 +73,10 @@ static void style(lv_obj_t *o) {
     if (!plain && one_in(8)) {
         if (one_in(2)) lv_obj_set_style_transform_rotation(o, rnd(0, 3599), 0);
         else lv_obj_set_style_transform_scale(o, rnd(150, 400), 0);
+    }
+    if (getenv("ODD")) {
+        lv_obj_set_style_transform_skew_x(o, one_in(6) ? rnd(-300, 300) : 0, 0);
+        lv_obj_set_style_blend_mode(o, one_in(6) ? (lv_blend_mode_t)rnd(0, LV_BLEND_MODE_DIFFERENCE) : LV_BLEND_MODE_NORMAL, 0);
     }
 }
 

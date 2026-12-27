@@ -63,13 +63,13 @@ def anything(say):
         results = list(ex.map(one, cases))
     for _, lines in results:
         say("\n".join(lines))
-    # Too little memory for LVGL's layers: there may be gaps, but it has to go on
+    # Too little memory for LVGL's layers, and what no renderer can do: it has to go on
     try:
-        r = subprocess.run([exe, "gpu", harness.OUT / "scarce.bin"], env={**os.environ, "SEEDS": a.seeds, "EAT": "340000"}, capture_output=True, text=True, errors="replace", timeout=100)
-        say(f"random, no memory for layers: {r.stdout.count('no memory for a layer')} gaps, {'PASS' if r.returncode == 0 else f'FAIL, code {r.returncode}'}")
+        r = subprocess.run([exe, "gpu", harness.OUT / "scarce.bin"], env={**os.environ, "SEEDS": a.seeds, "EAT": "340000", "ODD": "1"}, capture_output=True, text=True, errors="replace", timeout=100)
+        say(f"random, little memory and odd styles: {r.stdout.count('no memory for a layer')} gaps, {'PASS' if r.returncode == 0 else f'FAIL, code {r.returncode}'}")
         results.append((r.returncode == 0, []))
     except subprocess.TimeoutExpired:
-        say("random, no memory for layers: FAIL, it hangs")
+        say("random, little memory and odd styles: FAIL, it hangs")
         results.append((False, []))
     return all(ok for ok, _ in results)
 
