@@ -182,11 +182,11 @@
 #define GPU_CAP_RP2350              (1u << 0)
 #define GPU_CAP_RGB565              (1u << 1)
 #define GPU_CAP_FPU_PRIMITIVES      (1u << 2)
-#define GPU_CAP_ARBITRARY_ROTATION  (1u << 3)
-#define GPU_CAP_VECTOR_FONTS        (1u << 4)
+#define GPU_CAP_ARBITRARY_ROTATION  (1u << 3)   // never set: use gpu_draw_image()
+#define GPU_CAP_VECTOR_FONTS        (1u << 4)   // never set
 #define GPU_CAP_PAWN_VM             (1u << 5)
 #define GPU_CAP_PAWN_FLOAT          (1u << 6)
-#define GPU_CAP_ST7796_COMPAT       (1u << 7)
+#define GPU_CAP_ST7796_COMPAT       (1u << 7)   // never set
 #define GPU_CAP_DITHERING           (1u << 11)
 #define GPU_CAP_DISPLAY_LIST        (1u << 12)
 #define GPU_CAP_NAMED_VRAM          (1u << 13)
@@ -198,6 +198,7 @@
 #define GPU_CAP_SURFACES            (1u << 20)  // render targets, blended images
 #define GPU_CAP_AUDIO               (1u << 21)  // sound over HDMI
 #define GPU_CAP_LINK_CLOCK          (1u << 22)  // gpu_set_link_clock()
+#define GPU_CAP_DEFERRED_DRAW       (1u << 23)  // GPU_PROFILE_..._DEFERRED
 
 // =============================================================================
 // Transform flags for DRAW_VRAM_SPRITE (spec §7.2)

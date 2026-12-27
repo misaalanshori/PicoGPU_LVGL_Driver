@@ -21,6 +21,7 @@
 
 gpu_state_t g_state;
 void coprocessor_set_error(uint8_t err) { g_state.last_error = err; }
+void event_buffer_push(uint8_t type, uint32_t payload) { (void)type; (void)payload; }
 void display_rp2350_wait_beam(int y0, int y1) { (void)y0; (void)y1; }
 void display_rp2350_palette_changed(void) {}
 
