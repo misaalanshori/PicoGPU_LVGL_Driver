@@ -73,6 +73,9 @@ has the others:
 
 All but the two with 640 columns need firmware 1.4.0 or newer.
 
+Do not take the `..._DEFERRED` profiles. The driver already draws off-screen, and it would
+have to wait for the display before almost every upload.
+
 With `dither` 16 colors look like many more. They can be your own, and then a theme in few
 colors needs no dithering at all:
 
