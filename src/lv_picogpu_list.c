@@ -54,7 +54,7 @@ typedef struct {
 } pieces_t;
 
 typedef struct {
-    head_t h;                /*format: copy what is there?*/
+    head_t h;
     uint32_t end;            /*where the list goes on after the matching POP; 0: not known yet*/
 } push_t;
 
@@ -136,8 +136,9 @@ static void play_image(const image_t * m)
     else if(cut) {
         /*An image at its own size, or stretched from a single pixel, can be cut by asking for
          *less of it. Not with RGB565A8: its alpha values are found from the number of rows.*/
-        const bool any = img.format != GPU_IMAGE_RGB565A8;
         const int32_t left = a.x1 - img.x, top = a.y1 - img.y;
+        /*Neither at the end of VRAM: from the new start on there have to be whole rows*/
+        const bool any = img.format != GPU_IMAGE_RGB565A8 && img.offset + (uint32_t)img.stride * (img.src_h + 1u) <= pg.reserved;
         if(any && (img.src_w == 1 || (img.src_w == img.w && !(img.format == GPU_IMAGE_A4 && left % 2)))) {
             if(img.src_w > 1) {
                 img.offset += (uint32_t)(img.format == GPU_IMAGE_A4 ? left / 2 : img.format == GPU_IMAGE_A8 ? left : left * 2);
@@ -200,11 +201,11 @@ static void use_level(uint32_t i)
 {
     top = i;
     pg.band = level[i].band;
-    clipped = false; /*the GPU forgets it with each new target*/
 }
 
 static void target(uint32_t offset, const lv_area_t * a)
 {
+    clipped = false; /*the GPU forgets it with each new target*/
     gpu_set_render_target(offset, (uint16_t)lv_area_get_width(a), (uint16_t)lv_area_get_height(a), GPU_PIXEL_FORMAT_RGB565);
 }
 
@@ -229,7 +230,7 @@ static void play_push(const push_t * m)
     level[i].band = seen ? a : nowhere;
     if(seen) {
         target(level[i].offset, &a);
-        if(m->h.format) copy_from(top, &a, 0, 0, GPU_OPAQUE, 0);
+        copy_from(top, &a, 0, 0, GPU_OPAQUE, 0);
     }
     use_level(i);
 }
@@ -322,7 +323,7 @@ static void divide(uint32_t depth)
 /*The first rows of `a`*/
 static void begin_band(const lv_area_t * a)
 {
-    const int32_t rows = LV_MAX(1, (int32_t)(level_size / ((uint32_t)lv_area_get_width(a) * 2u)));
+    const int32_t rows = LV_MAX(2, (int32_t)(level_size / ((uint32_t)lv_area_get_width(a) * 2u)) & ~1); /*even, see refresh_cb()*/
     level[0].offset = pg.surface;
     level[0].band = (lv_area_t) { a->x1, a->y1, a->x2, LV_MIN(a->y1 + rows - 1, a->y2) };
     use_level(0);
@@ -581,15 +582,17 @@ void pg_pieces(const pg_piece_t * pieces, uint32_t count, uint16_t entry, uint16
 bool pg_can_push(uint32_t depth)
 {
     if(pg.mode == PG_DIRECT) return top + depth < levels;
-    return list.depth + depth < LEVELS && pg.surface_size / (list.depth + depth + 1u) >= (uint32_t)lv_area_get_width(&pg.area) * 2u * 4u;
+    const uint32_t all = list.depth + depth;
+    if(all >= LEVELS || pg.surface_size / (all + 1u) < (uint32_t)lv_area_get_width(&pg.area) * 2u * 4u) return false;
+    list.most = LV_MAX(list.most, all); /*the list may be full before the inner ones have begun*/
+    return true;
 }
 
-void pg_push(const lv_area_t * area, bool copy)
+void pg_push(const lv_area_t * area)
 {
     push_t m = {
-        .h = { .type = PUSH, .format = copy, .y1 = (int16_t)area->y1, .y2 = (int16_t)area->y2, .x1 = (int16_t)area->x1, .x2 = (int16_t)area->x2 },
+        .h = { .type = PUSH, .y1 = (int16_t)area->y1, .y2 = (int16_t)area->y2, .x1 = (int16_t)area->x1, .x2 = (int16_t)area->x2 },
     };
-    if(pg.mode == PG_RECORD) list.most = LV_MAX(list.most, list.depth + 1u);
     put(&m.h, sizeof(m));
     if(pg.mode == PG_RECORD) list.open[list.depth++] = list.used - m.h.words;
 }

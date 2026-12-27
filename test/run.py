@@ -14,6 +14,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument("--lvgl", type=pathlib.Path, required=True)
 ap.add_argument("--picogpu", type=pathlib.Path, default=harness.ROOT.parent / "PicoGPU")
 ap.add_argument("--shots", action="store_true", help="also save all pictures to test/out")
+ap.add_argument("--seeds", default="1-40", help="of the random widgets, e.g. 1-200")
 a = ap.parse_args()
 
 # LVGL blends 32-bit pixels with other formulas than 16-bit ones, and where it samples
@@ -42,10 +43,33 @@ def scenes(say):
     return harness.compare(exe, SMALL, shots=a.shots, H=480, say=say)
 
 
-# Both at the same time; what they print does not mix
-with cf.ThreadPoolExecutor(2) as ex:
-    texts = [[], []]
-    results = [ex.submit(f, lambda *l, t=t: t.append(" ".join(map(str, l)))) for f, t in zip((widgets, scenes), texts)]
+# Random widgets: how many pixels may be off by one step, and how many by more
+RANDOM = {"plain": (60000, 0), "random": (60000, 1500)}
+SCARCE = [("", {}), ("-vram", {"VRAM": "44000"}), ("-list", {"LIST": "1500"})]  # also with far too little memory
+
+
+def anything(say):
+    exe = harness.build("random", a.lvgl, a.picogpu, harness.HERE, [harness.HERE / "random.c"])
+    cases = [(kind, tag, {**env, "SEEDS": a.seeds, **({"PLAIN": "1"} if kind == "plain" else {})}) for kind in RANDOM for tag, env in SCARCE]
+
+    def one(case):
+        kind, tag, env = case
+        lines = []
+        ok = harness.compare(exe, RANDOM, shots=a.shots, H=360, say=lambda *l: lines.append(" ".join(map(str, l))), env=env, tag=f"-{kind}{tag}")
+        return ok, [f"{kind}{tag}:", *lines]
+
+    with cf.ThreadPoolExecutor(3) as ex:
+        results = list(ex.map(one, cases))
+    for _, lines in results:
+        say("\n".join(lines))
+    return all(ok for ok, _ in results)
+
+
+# All at the same time; what they print does not mix
+PARTS = (widgets, scenes, anything)
+with cf.ThreadPoolExecutor(len(PARTS)) as ex:
+    texts = [[] for _ in PARTS]
+    results = [ex.submit(f, lambda *l, t=t: t.append(" ".join(map(str, l)))) for f, t in zip(PARTS, texts)]
     ok = True
     for r, t in zip(results, texts):
         try:

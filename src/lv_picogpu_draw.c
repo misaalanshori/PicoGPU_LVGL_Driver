@@ -201,8 +201,9 @@ static uint16_t make_stencil(uint64_t key, lv_draw_task_t * t, pg_render_cb_t re
     find_strips(s, 2, buf + corner * size, 1);
     find_strips(s, 3, buf + corner * size + corner + 1, 1);
 
-    /*pg_vram_add() frees `s` if there is no room*/
-    const uint16_t at = pg_vram_add(key, (uint32_t)(size * size), s);
+    /*pg_vram_add() frees `s` if there is no room. One more row, because the GPU wants whole
+     *rows also of the lower corners, and there may be nothing behind them.*/
+    const uint16_t at = pg_vram_add(key, (uint32_t)(size * (size + 1)), s);
     if(at != PG_NO_ENTRY) {
         pg_vram_upload(pg_vram_offset(at), buf, (uint32_t)(size * size));
         *out = s;

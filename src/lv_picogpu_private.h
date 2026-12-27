@@ -134,13 +134,12 @@ typedef struct {
 #define PG_PIECES 96
 void pg_pieces(const pg_piece_t * pieces, uint32_t count, uint16_t entry, uint16_t color, uint8_t opa);
 
-/** What follows is drawn on a copy of `area`, or on nothing if all of it will be covered,
- * until pg_pop() blends it over the original: with opacity, and cut off outside of the
- * rounded rectangle `mask` if that is not NULL. */
-void pg_push(const lv_area_t * area, bool copy);
+/** What follows is drawn on a copy of `area`, until pg_pop() blends it over the original:
+ * with opacity, and cut off outside of the rounded rectangle `mask` if that is not NULL. */
+void pg_push(const lv_area_t * area);
 void pg_pop(uint8_t opa, const lv_area_t * mask, int32_t radius);
 
-/** Is there room for `depth` copies in each other? */
+/** Is there room for `depth` copies in each other? Then it is kept for them. */
 bool pg_can_push(uint32_t depth);
 
 /*=====================

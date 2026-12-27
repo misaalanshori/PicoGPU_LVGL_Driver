@@ -124,6 +124,7 @@ lv_display_t * lv_picogpu_create(const lv_picogpu_port_t * port, const lv_picogp
     lv_display_set_buffers(pg.disp, no_pixels, NULL, pass.size, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(pg.disp, flush_cb);
     lv_display_add_event_cb(pg.disp, refresh_cb, LV_EVENT_REFR_START, NULL);
+    lv_display_add_event_cb(pg.disp, refresh_cb, LV_EVENT_INVALIDATE_AREA, NULL);
     lv_display_add_event_cb(pg.disp, refresh_cb, LV_EVENT_RENDER_START, NULL);
     lv_display_add_event_cb(pg.disp, refresh_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(pg.disp, delete_cb, LV_EVENT_DELETE, NULL);
@@ -339,6 +340,14 @@ static void refresh_cb(lv_event_t * e)
 {
     if(lv_event_get_code(e) == LV_EVENT_RENDER_START) {
         join_areas();
+        return;
+    }
+    if(lv_event_get_code(e) == LV_EVENT_INVALIDATE_AREA) {
+        /*LVGL 9.5 does not draw transparent and transformed widgets in areas that are a single
+         *row high. With an even number of rows there are none, however it divides them.*/
+        lv_area_t * a = lv_event_get_param(e);
+        a->y1 &= ~1;
+        a->y2 = LV_MIN(a->y2 | 1, LV_MAX(pg.config.ver_res - 1, 1));
         return;
     }
     if(pass.drawing_rest) return;

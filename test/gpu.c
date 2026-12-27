@@ -67,7 +67,7 @@ static void execute(uint8_t op, const uint8_t *p, uint16_t len) {
             memset(&g_state, 0, sizeof g_state);
             memset(screen, 0, sizeof screen);
             memset(vram, 0xA5, sizeof vram);
-            vram_init(vram, sizeof vram);
+            vram_init(vram, getenv("VRAM") ? (uint32_t)atoi(getenv("VRAM")) : sizeof vram);
             g_fb_back = g_fb_front = screen;
             g_fb_width = g_fb_stride = 640; g_fb_height = 480; g_fb_bpp = 8; g_fb_size = sizeof screen;
             target_init();

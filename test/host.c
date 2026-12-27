@@ -48,7 +48,8 @@ void host_display(void) {
     lv_log_register_print_cb(print);
     if (host_gpu) {
         const lv_picogpu_port_t port = { .buffer = batch[0], .buffer_size = GPU_BATCH_MAX, .send = send };
-        const lv_picogpu_config_t config = { .profile = GPU_PROFILE_640x480_SINGLE, .hor_res = W, .ver_res = H };
+        const lv_picogpu_config_t config = { .profile = GPU_PROFILE_640x480_SINGLE, .hor_res = W, .ver_res = H,
+                                             .list_size = getenv("LIST") ? (uint32_t)atoi(getenv("LIST")) : 0 };
         if (!lv_picogpu_create(&port, &config)) { printf("no display\n"); exit(2); }
     } else {
         static uint8_t buf[W * 60 * 2] __attribute__((aligned(4)));

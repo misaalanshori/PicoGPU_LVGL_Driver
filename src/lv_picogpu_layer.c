@@ -142,7 +142,7 @@ static void draw_on_gpu(const lv_draw_task_t * task)
 
     lv_area_t seen;
     const bool visible = dsc->opa > LV_OPA_MIN && lv_area_intersect(&seen, &layer->buf_area, &task->clip_area);
-    if(visible) pg_push(&seen, layer->color_format == LV_COLOR_FORMAT_ARGB8888);
+    if(visible) pg_push(&seen);
     for(lv_draw_task_t * t = layer->draw_task_head; t; t = t->next) {
         if(t->type == LV_DRAW_TASK_TYPE_LAYER) {
             draw_on_gpu(t);
@@ -325,6 +325,9 @@ int32_t pg_layer_dispatch(lv_layer_t * layer)
         lv_draw_dispatch_request();
         return 1;
     }
+    /*Without alpha values LVGL expects the widget to cover everything and does not clear the
+     *buffer. A gradient with transparent parts does not.*/
+    if(!lv_color_format_has_alpha(layer->color_format)) lv_draw_buf_clear(layer->draw_buf, NULL);
     to_host(layer);
     return LV_DRAW_UNIT_IDLE;
 }

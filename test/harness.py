@@ -1,5 +1,5 @@
 """Builds LVGL programs for this PC and compares both renderers' pictures."""
-import concurrent.futures as cf, hashlib, os, pathlib, re, shutil, subprocess, sys
+import concurrent.futures as cf, hashlib, os, pathlib, re, shutil, subprocess, sys, threading
 
 HERE = pathlib.Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -9,8 +9,14 @@ W = 640
 TARGET = ["-target", "x86-windows-gnu" if os.name == "nt" else "x86-linux-musl"]
 
 
-def run(cmd):
-    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding="utf8", errors="replace")
+# LVGL 9.5 leaves out transparent and transformed widgets of which exactly one row lies in
+# the area that it draws. Which rows these are depends on the size of its buffer, and that is
+# not the same for both renderers.
+FIXES = {"core/lv_refr.c": ("while(layer_area_act.y2 < layer_area_full.y2) {", "for(layer_area_act.y2--; layer_area_act.y2 < layer_area_full.y2;) {")}
+
+
+def run(cmd, env=None):
+    r = subprocess.run([str(c) for c in cmd], capture_output=True, text=True, encoding="utf8", errors="replace", env={**os.environ, **(env or {})})
     return r.returncode, r.stdout + r.stderr
 
 
@@ -23,12 +29,20 @@ def compile_all(jobs):
                 sys.exit(f"{src}:\n{text}")
 
 
-def build(name, lvgl, picogpu, conf_dir, sources, flags=(), cpp=()):
+ONE_AT_A_TIME = threading.Lock()  # programs with the same settings share LVGL's objects
+
+
+def build(*args, **more):
+    with ONE_AT_A_TIME:
+        return build_now(*args, **more)
+
+
+def build_now(name, lvgl, picogpu, conf_dir, sources, flags=(), cpp=()):
     """A program with LVGL, the driver, the GPU's drawing code and `sources`.
     cpp: more flags for those in C++."""
     lvgl, picogpu = lvgl.resolve(), picogpu.resolve()
     conf = (conf_dir / "lv_conf.h").read_bytes()
-    lib = OUT / ("lvgl-" + hashlib.sha1(conf + str(lvgl).encode()).hexdigest()[:10])
+    lib = OUT / ("lvgl-" + hashlib.sha1(conf + str(lvgl).encode() + repr(FIXES).encode()).hexdigest()[:10])
     obj = OUT / name
     lib.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(obj, ignore_errors=True)
@@ -37,6 +51,14 @@ def build(name, lvgl, picogpu, conf_dir, sources, flags=(), cpp=()):
     mine = [*base, f"-I{HERE}", f"-I{ROOT / 'src'}", f"-I{ROOT / 'src/host_sdk'}"]
     gpu = ["-O2", "-w", "-DFEATURE_TARGET_RP2350=1", "-DFEATURE_FPU_PRIMITIVES=1", f"-I{picogpu / 'include'}", f"-I{picogpu / 'src'}"]
     jobs = [(f, lib / (str(f.relative_to(lvgl)).replace(os.sep, "_") + ".o"), base) for f in sorted((lvgl / "src").rglob("*.c"))]
+    for path, (old, new) in FIXES.items():
+        original = lvgl / "src" / path
+        text, fixed = original.read_text(encoding="utf8"), lib / original.name
+        if text.count(old) != 1:
+            sys.exit(f"harness.py does not know this version of {path}")
+        if not fixed.exists():
+            fixed.write_text(text.replace(old, new), encoding="utf8")
+        jobs = [(fixed, o, [*flags, f"-I{original.parent}"]) if f == original else (f, o, flags) for f, o, flags in jobs]
     jobs += [(f, obj / (f.name + ".o"), [*mine, *(cpp if f.suffix == ".cpp" else [])]) for f in [HERE / "host.c", *sources, *sorted((ROOT / "src").glob("*.c")), ROOT / "src/host_sdk/gpu_driver.c"]]
     jobs += [(HERE / "gpu.c", obj / "gpu.o", [*gpu, f"-I{HERE}", f"-I{ROOT / 'src/host_sdk'}"])]
     jobs += [(picogpu / "src" / f"{n}.c", obj / (pathlib.Path(n).name + "_fw.o"), gpu) for n in ("graphics/effects", "graphics/primitives", "graphics/primitives_fpu", "graphics/region", "graphics/scissor", "graphics/blit", "graphics/target", "graphics/image", "graphics/palette", "graphics/packed", "assets/vram") if (picogpu / "src" / f"{n}.c").exists()]
@@ -58,14 +80,14 @@ def build(name, lvgl, picogpu, conf_dir, sources, flags=(), cpp=()):
     return exe
 
 
-def compare(exe, tolerance, names=None, shots=False, H=360, say=print):
+def compare(exe, tolerance, names=None, shots=False, H=360, say=print, env=None, tag=""):
     """Runs both renderers. tolerance: by the scene's name, how many pixels may
     differ by one step in a channel, and how many by more. Others may not differ.
     names: of the pictures; None if the program prints them as "PICTURE name"."""
     from PIL import Image
-    files = {k: OUT / f"{exe.stem}-{k}.bin" for k in ("sw", "gpu")}
+    files = {k: OUT / f"{exe.stem}{tag}-{k}.bin" for k in ("sw", "gpu")}
     with cf.ThreadPoolExecutor(2) as ex:
-        results = dict(zip(files, ex.map(lambda k: run([exe, k, files[k]]), files)))
+        results = dict(zip(files, ex.map(lambda k: run([exe, k, files[k]], env), files)))
     for k, (code, text) in results.items():
         lines = text.strip().splitlines()
         found = [l.split(maxsplit=1)[1] for l in lines if l.startswith("PICTURE ")]
@@ -104,10 +126,10 @@ def compare(exe, tolerance, names=None, shots=False, H=360, say=print):
             ok = False
             say(f"FAIL {name}: {near} pixels one step off, {far} further")
         if bad or shots:
-            rgb(x).save(OUT / f"{exe.stem}-{name}-sw.png")
-            rgb(y).save(OUT / f"{exe.stem}-{name}-gpu.png")
+            rgb(x).save(OUT / f"{exe.stem}{tag}-{name}-sw.png")
+            rgb(y).save(OUT / f"{exe.stem}{tag}-{name}-gpu.png")
             if bad:
-                Image.frombytes("L", (W, H), bytes(255 if p != q else 0 for p, q in zip(x, y))).save(OUT / f"{exe.stem}-{name}-diff.png")
+                Image.frombytes("L", (W, H), bytes(255 if p != q else 0 for p, q in zip(x, y))).save(OUT / f"{exe.stem}{tag}-{name}-diff.png")
     for scene, (far, near) in worst.items():
         say(f"  {scene:10} {'identical' if not near and not far else f'at most {near} of {W * H} pixels one step off' + (f', {far} further' if far else '')}")
     say("PASS" if ok else "FAIL")
