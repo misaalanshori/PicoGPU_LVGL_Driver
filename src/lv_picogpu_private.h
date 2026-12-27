@@ -13,25 +13,35 @@
  * its blending can be handed to the GPU (see lv_picogpu_blend.c). */
 #define PG_COLOR_FORMAT LV_COLOR_FORMAT_RGB565_SWAPPED
 
+typedef enum {
+    PG_IDLE,        /**< LVGL is not drawing */
+    PG_RECORD,      /**< commands are collected, for all of `area` */
+    PG_DIRECT,      /**< there was no room for all of them: they go to the GPU at once, but only
+                      * what is in `band`. LVGL has to draw the rest of `area` again. */
+} pg_mode_t;
+
 typedef struct {
     lv_display_t * disp;
     lv_picogpu_port_t port;
     lv_picogpu_config_t config;
     int32_t ofs_x, ofs_y;       /**< of LVGL's screen on the GPU's */
 
-    /*VRAM: the surface, then scratch, then the cache*/
+    /*VRAM: the surface, then the cache*/
     uint32_t surface, surface_size;
-    uint32_t scratch;
     uint32_t cache, cache_size;
-    uint32_t reserved;           /*everything from here on belongs to the program*/
+    uint32_t reserved;          /*everything from here on belongs to the program*/
 
-    bool target_set;            /**< the GPU draws into the surface */
-    lv_area_t chunk;            /**< the part of the screen that the surface holds */
-    bool clipped;               /**< a clip rectangle is set on the GPU... */
-    lv_area_t clip;             /**< ...this one */
+    pg_mode_t mode;
+    lv_area_t area;             /**< the part of the screen that LVGL draws in this pass */
+    lv_area_t band;             /**< the part of it that is the GPU's target now */
+    lv_area_t rest[8];          /**< what LVGL has to draw again */
+    uint32_t rest_count;
+
+    uint16_t pass;              /**< number of this pass... */
+    uint16_t first_pass, recent_pass; /**< ...and of the first one of this refresh, and of the one before */
+    uint32_t refresh_id;        /**< counts refreshes, never 0 */
 
     bool suspended;             /**< the program has the GPU */
-    uint32_t refresh_id;        /**< counts refreshes, never 0 */
     lv_timer_t * check_timer;
     uint32_t errors_seen;
     lv_picogpu_stats_t stats;
@@ -39,36 +49,96 @@ typedef struct {
 
 extern pg_t pg;
 
-#define PG_SCRATCH_SIZE 4096u
+/** Colour and opacity as LVGL's renderer treats them */
+static inline uint16_t pg_color(lv_color_t c) { return lv_color_to_u16(c); }
+static inline uint8_t pg_opa(lv_opa_t opa) { return opa >= LV_OPA_MAX ? 255 : opa; }
+static inline uint8_t pg_mix(uint8_t a, uint8_t opa) { return opa == 255 ? a : a == 255 ? opa : LV_OPA_MIX2(a, opa); }
 
 /*=====================
  * lv_picogpu_draw.c
  *====================*/
 void pg_draw_init(void);
 
-/** Colour and opacity as LVGL's renderer treats them */
-static inline uint16_t pg_color(lv_color_t c) { return lv_color_to_u16(c); }
-static inline uint8_t pg_opa(lv_opa_t opa) { return opa >= LV_OPA_MAX ? 255 : opa; }
-static inline uint8_t pg_mix(uint8_t a, uint8_t opa) { return opa == 255 ? a : a == 255 ? opa : LV_OPA_MIX2(a, opa); }
+/** Add collected letters to the list now, before something else is drawn over them */
+void pg_flush_glyphs(void);
+
+/** Draw a task. Its layer is the screen, or one that looks like it. */
+void pg_execute(lv_draw_task_t * t);
+
+/** Let LVGL's renderer, or whoever else there is, apply for a task */
+void pg_ask_other_units(lv_draw_task_t * t);
+
+/** Draw a transformed layer whose contents are still in VRAM.
+ * @return false if they are not */
+bool pg_draw_known_layer(lv_draw_task_t * t, uint64_t key);
+
+/*=====================
+ * lv_picogpu_layer.c
+ *====================*/
+/** Is this a layer whose tasks wait here? */
+bool pg_layer_is_ours(lv_layer_t * layer);
+void pg_layer_deleted(lv_layer_t * layer);
+int32_t pg_layer_dispatch(lv_layer_t * layer);
+
+/** The GPU has drawn it: there is nothing left to do */
+bool pg_layer_is_drawn(const lv_layer_t * layer);
+
+/** What its contents are known as in VRAM; 0: they are not worth keeping */
+uint64_t pg_layer_key(const lv_layer_t * layer);
+
+/*=====================
+ * lv_picogpu_list.c
+ *====================*/
+/** A pass begins: LVGL draws `area` */
+void pg_list_begin(const lv_area_t * area);
+
+/** LVGL is done: draw everything and copy it to the screen */
+void pg_list_end(void);
+
+/** Forget everything, for example because the GPU was reset */
+void pg_list_drop(void);
+
+/** Memory is full. Draws the first band with what there is, and goes on in PG_DIRECT mode. */
+void pg_list_spill(void);
 
 /** Fill `area` (screen coordinates) as far as it is in `clip` */
 void pg_rect(const lv_area_t * area, const lv_area_t * clip, uint16_t color, uint8_t opa);
 
 /** Draw from VRAM. `img` is complete except for x and y, which `area` gives. */
-void pg_image(gpu_image_t * img, const lv_area_t * area, const lv_area_t * clip);
+void pg_image(const gpu_image_t * img, const lv_area_t * area, const lv_area_t * clip);
 
-/** Let the GPU cut off what is outside of `clip` */
-void pg_clip(const lv_area_t * clip);
+/** Letters: `entry` is where they are in VRAM */
+typedef struct {
+    int16_t x, y;
+    uint16_t entry;
+} pg_letter_t;
+#define PG_LETTERS 24
+void pg_letters(const pg_letter_t * letters, uint32_t count, uint16_t color, uint8_t opa, uint8_t format, const lv_area_t * clip);
 
-/** Draw collected letters now, before something overwrites them in VRAM */
-void pg_flush_glyphs(void);
+/** Pieces of rows: `len` alpha values each, `at` bytes behind the start of `entry` */
+typedef struct {
+    int16_t x, y;
+    uint16_t at;
+    uint8_t len;
+} pg_piece_t;
+#define PG_PIECES 96
+void pg_pieces(const pg_piece_t * pieces, uint32_t count, uint16_t entry, uint16_t color, uint8_t opa);
+
+/** What follows is drawn on a copy of `area`, or on nothing if all of it will be covered,
+ * until pg_pop() blends it over the original: with opacity, and cut off outside of the
+ * rounded rectangle `mask` if that is not NULL. */
+void pg_push(const lv_area_t * area, bool copy);
+void pg_pop(uint8_t opa, const lv_area_t * mask, int32_t radius);
+
+/** Is there room for `depth` copies in each other? */
+bool pg_can_push(uint32_t depth);
 
 /*=====================
  * lv_picogpu_blend.c
  *====================*/
 void pg_blend_init(void);
 
-/** Everything the software renderer blended so far is with the GPU */
+/** Add what the software renderer blended so far to the list */
 void pg_blend_flush(void);
 
 /** Render a shape of one color into `buf` (`area` rows of alpha values) instead
@@ -84,23 +154,36 @@ bool pg_convert(lv_color_format_t cf, const uint8_t * src, int32_t w, uint16_t *
 /*=====================
  * lv_picogpu_vram.c
  *====================*/
-#define PG_NO_VRAM 0xFFFFFFFFu
+#define PG_NO_ENTRY 0xFFFFu
+
+typedef struct {
+    uint32_t key[2];         /**< 0: needed only once */
+    void * note;             /**< whatever belongs to it in the host's memory */
+    uint16_t at, size;       /**< in units of 4 bytes, from pg.cache on */
+    uint16_t before, after;  /**< neighbours in memory */
+    uint16_t next;           /**< in the same bucket */
+    uint16_t pass;           /**< that needed it last */
+    uint8_t w, h;            /**< of a letter */
+} pg_entry_t;
 
 bool pg_vram_init(void);
 void pg_vram_clear(void);
+void pg_vram_new_pass(void);
 
-/** Offset of what has been stored under `key`, or PG_NO_VRAM. `*note` gets the
- * pointer stored with it. */
-uint32_t pg_vram_find(uint64_t key, void ** note);
+/** What has been stored under `key`, or PG_NO_ENTRY */
+uint16_t pg_vram_find(uint64_t key);
 
-/** Make room for `size` bytes and remember them under `key` (0: cannot be found
- * again, valid until the next call). `note` is freed when they are given up.
- * @return PG_NO_VRAM if it does not fit; `note` is freed then too */
-uint32_t pg_vram_add(uint64_t key, uint32_t size, void * note);
+/** Make room for `size` bytes and remember them under `key`; 0: they are drawn right
+ * away and not needed again. `note` is freed when they are given up.
+ * @return PG_NO_ENTRY if it does not fit; `note` is freed then too */
+uint16_t pg_vram_add(uint64_t key, uint32_t size, void * note);
+
+pg_entry_t * pg_vram_entry(uint16_t entry);
+static inline uint32_t pg_vram_offset(uint16_t entry) { return pg.cache + pg_vram_entry(entry)->at * 4u; }
 
 void pg_vram_upload(uint32_t offset, const uint8_t * data, uint32_t size);
 
-/** 64-bit FNV-1a, to turn descriptors into keys */
+/** Turns descriptors into keys, never 0 for real ones */
 #define PG_HASH_START 0xcbf29ce484222325ull
 uint64_t pg_hash(uint64_t h, const void * data, uint32_t size);
 

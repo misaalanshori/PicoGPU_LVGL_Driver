@@ -4,6 +4,9 @@
  * surface in the GPU's memory, where nobody sees it, and copied to the screen
  * when it is finished. Unlike drawing on the screen directly this never flickers,
  * although there is only memory for one screen buffer.
+ *
+ * LVGL gets the largest areas for which there is memory: if one turns out to be too
+ * large, the next ones are smaller, and after a while larger ones are tried again.
  */
 #include "lv_picogpu_private.h"
 #include <string.h>
@@ -17,6 +20,20 @@ static void refresh_cb(lv_event_t * e);
 static void delete_cb(lv_event_t * e);
 static void check_cb(lv_timer_t * timer);
 static void check_gpu(void);
+
+/*How much LVGL gets at a time*/
+#define PATIENCE 16u /*refreshes until more is tried*/
+static struct {
+    uint32_t size;      /*bytes, as if the pixels were in the host's memory*/
+    uint32_t calm;      /*refreshes since the last change*/
+    uint32_t patience;
+    bool drawing_rest;
+} pass;
+
+static uint32_t screen_size(void)
+{
+    return (uint32_t)(pg.config.hor_res * pg.config.ver_res) * 2u;
+}
 
 void lv_picogpu_lock(void)
 {
@@ -50,20 +67,19 @@ static bool configure(void)
     const uint32_t row = (uint32_t)pg.config.hor_res * 2u;
     uint32_t surface = pg.config.surface_size ? pg.config.surface_size : vram / 2u;
     surface -= surface % row;
-    if(surface == 0 || surface + PG_SCRATCH_SIZE + 4096u > vram) return false;
+    if(surface == 0 || surface + 8192u > vram) return false;
     pg.surface = 0;
     pg.surface_size = surface;
-    pg.scratch = surface;
-    pg.cache = surface + PG_SCRATCH_SIZE;
+    pg.cache = surface;
     pg.cache_size = vram - pg.cache;
     pg.reserved = vram;
+    pg_list_drop();
     pg_vram_clear();
 
     if(pg.config.pixel_format) gpu_set_pixel_format(pg.config.pixel_format);
     if(pg.config.palette) gpu_set_palette(0, pg.config.palette, pg.config.palette_size);
     gpu_set_dither_mode(pg.config.dither ? 2 : 0);
     gpu_fill_screen(0);
-    pg.target_set = false;
     pg.errors_seen = gpu_get_link_errors();
     gpu_batch_begin(pg.port.buffer, pg.port.buffer_size, pg.port.send);
     return true;
@@ -101,7 +117,9 @@ lv_display_t * lv_picogpu_create(const lv_picogpu_port_t * port, const lv_picogp
     pg.disp = lv_display_create(config->hor_res, config->ver_res);
     if(pg.disp == NULL) return NULL;
     lv_display_set_color_format(pg.disp, PG_COLOR_FORMAT);
-    lv_display_set_buffers(pg.disp, no_pixels, NULL, pg.surface_size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    pass.size = screen_size();
+    pass.patience = PATIENCE;
+    lv_display_set_buffers(pg.disp, no_pixels, NULL, pass.size, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(pg.disp, flush_cb);
     lv_display_add_event_cb(pg.disp, refresh_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(pg.disp, refresh_cb, LV_EVENT_REFR_READY, NULL);
@@ -120,25 +138,13 @@ void lv_picogpu_set_dither(bool on)
     lv_obj_invalidate(lv_display_get_screen_active(pg.disp));
 }
 
-/*The area that has been drawn into the surface goes to the screen*/
 static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * px_map)
 {
+    LV_UNUSED(area);
     LV_UNUSED(px_map);
     lv_picogpu_lock();
-    if(pg.target_set && !pg.suspended) {
-        pg_clip(&pg.chunk);
-        gpu_set_render_target_screen();
-        const gpu_image_t img = {
-            .x = (int16_t)(area->x1 + pg.ofs_x), .y = (int16_t)(area->y1 + pg.ofs_y),
-            .w = (uint16_t)lv_area_get_width(area), .h = (uint16_t)lv_area_get_height(area),
-            .offset = pg.surface,
-            .src_w = (uint16_t)lv_area_get_width(area), .src_h = (uint16_t)lv_area_get_height(area),
-            .format = GPU_IMAGE_RGB565, .flags = pg.config.allow_tearing ? 0 : GPU_IMAGE_NO_TEAR, .opacity = GPU_OPAQUE,
-        };
-        gpu_draw_image(&img);
-        pg.target_set = false;
-        gpu_batch_flush(); /*let the GPU start while LVGL prepares the next area*/
-    }
+    if(pg.suspended) pg_list_drop();
+    else pg_list_end();
     lv_picogpu_unlock();
     lv_display_flush_ready(disp);
 }
@@ -192,6 +198,7 @@ void lv_picogpu_suspend(void)
     lv_timer_pause(lv_display_get_refr_timer(pg.disp));
     lv_timer_pause(pg.check_timer);
     lv_picogpu_lock();
+    pg_list_drop();
     gpu_batch_end();
     pg.suspended = true;
     lv_picogpu_unlock();
@@ -212,16 +219,51 @@ bool lv_picogpu_resume(void)
     return ok;
 }
 
+/*LVGL asks how many rows fit into its buffer before each area*/
+static void set_pass_size(uint32_t size)
+{
+    pass.size = LV_CLAMP(pg.surface_size, size, screen_size());
+    pg.disp->buf_act->data_size = pass.size;
+}
+
+/*There was no room for everything in some passes, and only a part was drawn*/
+static void draw_rest(void)
+{
+    lv_timer_t * timer = lv_display_get_refr_timer(pg.disp);
+    pass.drawing_rest = true;
+    while(pg.rest_count > 0) {
+        uint32_t largest = 0;
+        for(uint32_t i = 0; i < pg.rest_count; i++) {
+            largest = LV_MAX(largest, lv_area_get_size(&pg.rest[i]) * 2u);
+            lv_inv_area(pg.disp, &pg.rest[i]);
+        }
+        pg.rest_count = 0;
+        set_pass_size(LV_MIN(largest, pass.size) / 2u);
+        lv_display_refr_timer(timer);
+    }
+    pass.drawing_rest = false;
+    /*It was too soon if the last change was an attempt with more*/
+    pass.patience = pass.calm == 0 ? LV_MIN(pass.patience * 2u, 256u) : PATIENCE;
+    pass.calm = 0;
+}
+
 static void refresh_cb(lv_event_t * e)
 {
-    lv_picogpu_lock();
+    if(pass.drawing_rest) return;
     if(lv_event_get_code(e) == LV_EVENT_REFR_START) {
         pg.stats.refreshes++;
         if(++pg.refresh_id == 0) pg.refresh_id = 1;
+        pg.recent_pass = pg.first_pass;
+        pg.first_pass = (uint16_t)(pg.pass + 1);
+        if(pass.size < screen_size() && ++pass.calm >= pass.patience) {
+            set_pass_size(pass.size * 2u);
+            pass.calm = 0;
+        }
+        return;
     }
-    else {
-        gpu_batch_flush();
-    }
+    if(pg.rest_count > 0 && !pg.suspended) draw_rest();
+    lv_picogpu_lock();
+    gpu_batch_flush();
     lv_picogpu_unlock();
 }
 
@@ -229,6 +271,7 @@ static void delete_cb(lv_event_t * e)
 {
     LV_UNUSED(e);
     lv_picogpu_lock();
+    pg_list_drop();
     gpu_batch_end();
     pg_vram_clear();
     lv_timer_delete(pg.check_timer);

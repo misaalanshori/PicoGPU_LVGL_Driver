@@ -41,6 +41,8 @@ typedef struct {
     const uint16_t * palette; /**< RGB565 colors for an INDEX format; NULL: the GPU's own. They have
                               * to stay in memory. The first one also surrounds a small screen. */
     uint16_t palette_size;   /**< Number of colors */
+    uint32_t list_size;      /**< Bytes that the list of drawing commands may grow to in the host's
+                              * memory; 0: 32 KB. If it is full, LVGL draws smaller areas. */
 } lv_picogpu_config_t;
 
 /** Set up the GPU and create a display on it. Call after lv_init() and the port's
@@ -78,6 +80,9 @@ typedef struct {
     uint32_t upload_bytes;
     uint32_t lost_transfers; /**< damaged on the wire: everything was drawn again */
     uint32_t restarts;       /**< the GPU had been reset and was set up again */
+    uint32_t passes;         /**< times that LVGL went through its widgets */
+    uint32_t spills;         /**< passes that needed too much memory, so that a part was drawn again */
+    uint32_t list_bytes;     /**< most that the list of commands has held */
 } lv_picogpu_stats_t;
 
 const lv_picogpu_stats_t * lv_picogpu_get_stats(void);

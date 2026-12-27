@@ -14,13 +14,13 @@
 
 static void blend_handler(lv_draw_task_t * t, const lv_draw_sw_blend_dsc_t * dsc);
 
-/*Rows of alpha values that wait to be drawn together*/
-#define PIECES 24
+/*Pieces of rows that wait to be drawn together*/
 static struct {
-    uint8_t data[1024];
+    uint8_t data[2048];      /*alpha values*/
     uint32_t used;
-    gpu_glyph_t piece[PIECES];
+    pg_piece_t piece[PG_PIECES];
     uint32_t count;
+    int32_t y1, y2;          /*the rows they are in*/
     uint16_t color;
     uint8_t opa;
 } w;
@@ -44,13 +44,17 @@ void pg_blend_init(void)
 void pg_blend_flush(void)
 {
     if(w.count == 0) return;
-    pg_clip(&pg.chunk); /*the pieces are cut to size already*/
-    pg_vram_upload(pg.scratch, w.data, w.used);
-    gpu_draw_glyphs(w.color, w.opa, GPU_IMAGE_A8, w.piece, (uint16_t)w.count);
-    w.count = w.used = 0;
+    const uint32_t count = w.count;
+    w.count = 0;
+    const uint16_t at = pg_vram_add(0, w.used, NULL);
+    if(at != PG_NO_ENTRY) {
+        pg_vram_upload(pg_vram_offset(at), w.data, w.used);
+        pg_pieces(w.piece, count, at, w.color, w.opa);
+    }
+    w.used = 0;
 }
 
-/*`len` alpha values at (x, y) of the surface*/
+/*`len` alpha values at (x, y) of the screen*/
 static void piece(int32_t x, int32_t y, const uint8_t * mask, int32_t len, uint16_t color, uint8_t opa)
 {
     if(w.count > 0 && (w.color != color || w.opa != opa)) pg_blend_flush();
@@ -58,9 +62,12 @@ static void piece(int32_t x, int32_t y, const uint8_t * mask, int32_t len, uint1
     w.opa = opa;
     while(len > 0) {
         const int32_t n = LV_MIN(len, 255);
-        if(w.count == PIECES || w.used + (uint32_t)n > sizeof(w.data)) pg_blend_flush();
+        if(w.count == PG_PIECES || w.used + (uint32_t)n > sizeof(w.data)) pg_blend_flush();
+        if(w.count == 0) w.y1 = w.y2 = y;
+        w.y1 = LV_MIN(w.y1, y);
+        w.y2 = LV_MAX(w.y2, y);
         memcpy(w.data + w.used, mask, (size_t)n);
-        w.piece[w.count++] = (gpu_glyph_t) { (int16_t)x, (int16_t)y, (uint8_t)n, 1, pg.scratch + w.used };
+        w.piece[w.count++] = (pg_piece_t) { (int16_t)x, (int16_t)y, (uint16_t)w.used, (uint8_t)n };
         w.used += (uint32_t)n;
         x += n;
         mask += n;
@@ -71,13 +78,13 @@ static void piece(int32_t x, int32_t y, const uint8_t * mask, int32_t len, uint1
 /*A rectangle has to wait for pieces that lie below it*/
 static void solid(const lv_area_t * a, const lv_area_t * clip, uint16_t color, uint8_t opa)
 {
-    lv_area_t rel = *a;
-    lv_area_move(&rel, -pg.chunk.x1, -pg.chunk.y1);
-    for(uint32_t i = 0; i < w.count; i++) {
-        const gpu_glyph_t * p = &w.piece[i];
-        if(p->y >= rel.y1 && p->y <= rel.y2 && p->x <= rel.x2 && p->x + p->w > rel.x1) {
-            pg_blend_flush();
-            break;
+    if(w.count > 0 && a->y2 >= w.y1 && a->y1 <= w.y2) {
+        for(uint32_t i = 0; i < w.count; i++) {
+            const pg_piece_t * p = &w.piece[i];
+            if(p->y >= a->y1 && p->y <= a->y2 && p->x <= a->x2 && p->x + p->len > a->x1) {
+                pg_blend_flush();
+                break;
+            }
         }
     }
     pg_rect(a, clip, color, opa);
@@ -103,7 +110,7 @@ static void shape_row(int32_t x, int32_t y, const uint8_t * m, int32_t len, cons
             if(run == LONG_RUN) break;
         }
         if(run == LONG_RUN) n -= run;
-        if(n > 0) piece(x - pg.chunk.x1, y - pg.chunk.y1, m, n, color, opa);
+        if(n > 0) piece(x, y, m, n, color, opa);
         if(run == LONG_RUN) {
             int32_t end = n + run;
             while(end < len && m[end] == 255) end++;
@@ -156,11 +163,11 @@ bool pg_convert(lv_color_format_t cf, const uint8_t * src, int32_t n, uint16_t *
 }
 
 /*Pixels computed by LVGL, with an optional mask: send as many rows at a time as
- *fit into the scratch memory*/
+ *fit into a batch*/
 static void pixels(const lv_area_t * a, const lv_draw_sw_blend_dsc_t * dsc, const uint8_t * mask, int32_t mask_stride)
 {
-    static uint16_t color[LV_MAX(PG_SCRATCH_SIZE, 4096) / 3]; /*one row, or several short ones*/
-    static uint8_t alpha[LV_MAX(PG_SCRATCH_SIZE, 4096) / 3];
+    static uint16_t color[4096 / 3]; /*one row, or several short ones*/
+    static uint8_t alpha[4096 / 3];
     const int32_t width = lv_area_get_width(a);
     if(width > (int32_t)(sizeof(alpha))) return;
     const uint32_t src_px = lv_color_format_get_bpp(dsc->src_color_format) / 8u;
@@ -181,10 +188,13 @@ static void pixels(const lv_area_t * a, const lv_draw_sw_blend_dsc_t * dsc, cons
             }
         }
         const uint32_t px = (uint32_t)(width * h);
-        pg_vram_upload(pg.scratch, (const uint8_t *)color, px * 2);
-        if(transparent) pg_vram_upload(pg.scratch + px * 2, alpha, px);
-        gpu_image_t img = {
-            .w = (uint16_t)width, .h = (uint16_t)h, .offset = pg.scratch, .src_w = (uint16_t)width, .src_h = (uint16_t)h,
+        const uint16_t entry = pg_vram_add(0, transparent ? px * 3 : px * 2, NULL);
+        if(entry == PG_NO_ENTRY) return;
+        const uint32_t at = pg_vram_offset(entry);
+        pg_vram_upload(at, (const uint8_t *)color, px * 2);
+        if(transparent) pg_vram_upload(at + px * 2, alpha, px);
+        const gpu_image_t img = {
+            .w = (uint16_t)width, .h = (uint16_t)h, .offset = at, .src_w = (uint16_t)width, .src_h = (uint16_t)h,
             .format = transparent ? GPU_IMAGE_RGB565A8 : GPU_IMAGE_RGB565, .opacity = pg_opa(dsc->opa),
         };
         const lv_area_t part = { a->x1, y, a->x2, y + h - 1 };
@@ -213,6 +223,7 @@ static void blend_handler(lv_draw_task_t * t, const lv_draw_sw_blend_dsc_t * dsc
 {
     lv_area_t a;
     if(!lv_area_intersect(&a, dsc->blend_area, &t->clip_area)) return;
+    if(cap.buf == NULL && pg.mode == PG_DIRECT && !lv_area_intersect(&a, &a, &pg.band)) return;
     if(dsc->src_buf && !lv_area_intersect(&a, &a, dsc->src_area)) return;
     if(dsc->blend_mode != LV_BLEND_MODE_NORMAL) LV_LOG_WARN("PicoGPU: this blend mode is drawn as a normal one");
 
