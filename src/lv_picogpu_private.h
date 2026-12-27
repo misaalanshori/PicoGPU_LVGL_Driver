@@ -41,6 +41,7 @@ typedef struct {
 
     uint16_t pass;              /**< number of this pass... */
     uint16_t first_pass, recent_pass; /**< ...and of the first one of this refresh, and of the one before */
+    uint32_t needed;            /**< by this refresh, in units of the cache */
     uint32_t refresh_id;        /**< counts refreshes, never 0 */
 
     bool suspended;             /**< the program has the GPU */

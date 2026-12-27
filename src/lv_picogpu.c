@@ -22,11 +22,13 @@ static void check_cb(lv_timer_t * timer);
 static void check_gpu(void);
 
 /*How much LVGL gets at a time*/
-#define PATIENCE 8u /*refreshes until everything is tried again*/
+#define PATIENCE 8u /*refreshes until everything is tried again...*/
+#define MODEST   4u /*...or this many in a row that needed little*/
 static struct {
     uint32_t size;      /*bytes, as if the pixels were in the host's memory*/
     uint32_t calm;      /*refreshes since the last change*/
     uint32_t patience;
+    uint32_t modest;    /*refreshes in a row that needed little memory*/
     bool drawing_rest;
 } pass;
 
@@ -345,7 +347,10 @@ static void refresh_cb(lv_event_t * e)
         if(++pg.refresh_id == 0) pg.refresh_id = 1;
         pg.recent_pass = pg.first_pass;
         pg.first_pass = (uint16_t)(pg.pass + 1);
-        if(pass.size < screen_size() && ++pass.calm >= pass.patience) {
+        /*Did the last one get by with half of the memory?*/
+        pass.modest = pg.needed < pg.cache_size / 8u ? pass.modest + 1u : 0;
+        pg.needed = 0;
+        if(pass.size < screen_size() && (++pass.calm >= pass.patience || pass.modest >= MODEST)) {
             set_pass_size(screen_size());
             pass.calm = 0;
         }

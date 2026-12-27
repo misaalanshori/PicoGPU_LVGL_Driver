@@ -292,9 +292,9 @@ static bool shape(lv_draw_task_t * t, pg_render_cb_t render, const void * dsc, c
 /*How often has this been asked for in a row, each time not long after the last one?*/
 static uint32_t times_asked(uint64_t key)
 {
-    static struct { uint64_t key; uint32_t refresh_id, count; } last[32];
+    static struct { uint64_t key; uint32_t refresh_id, count; } last[64];
     static uint32_t next;
-    for(uint32_t i = 0; i < 32; i++) {
+    for(uint32_t i = 0; i < 64; i++) {
         if(last[i].key != key) continue;
         last[i].count = pg.refresh_id - last[i].refresh_id < 20u ? last[i].count + 1u : 1u;
         last[i].refresh_id = pg.refresh_id;
@@ -303,7 +303,7 @@ static uint32_t times_asked(uint64_t key)
     last[next].key = key;
     last[next].refresh_id = pg.refresh_id;
     last[next].count = 1;
-    next = (next + 1u) % 32u;
+    next = (next + 1u) % 64u;
     return 1;
 }
 
@@ -593,6 +593,7 @@ static void draw_arc(lv_draw_task_t * t, const lv_draw_arc_dsc_t * dsc, const lv
 typedef struct {
     uint32_t refresh_id; /*when it was compared last*/
     bool opaque;         /*without alpha values, although the image has some*/
+    bool unknown;        /*it was not worth the time to compute the sums*/
     uint32_t sum[];      /*one per row*/
 } known_t;
 
@@ -655,6 +656,25 @@ static bool opaque_row(const strip_of_t * s, uint32_t y)
     return true;
 }
 
+/*Smoothing mixes the colors of neighbours, also that of a transparent pixel, which is mostly
+ *black. Around a turned image that would be a dark line. So these pixels get the color of
+ *one next to them that can be seen.*/
+static void color_edges(const strip_of_t * s, uint32_t y, uint16_t * color)
+{
+    if(s->src->header.cf != LV_COLOR_FORMAT_ARGB8888) return;
+    const int32_t w = s->src->header.w, h = s->src->header.h, stride = (int32_t)s->src->header.stride;
+    const uint8_t * p = s->src->data + (int32_t)y * stride;
+    for(int32_t x = 0; x < w; x++, p += 4) {
+        if(p[3] != 0) continue;
+        const uint8_t * n = NULL;
+        if(x > 0 && p[-1] != 0) n = p - 4;
+        else if(x + 1 < w && p[7] != 0) n = p + 4;
+        else if(y > 0 && p[3 - stride] != 0) n = p - stride;
+        else if((int32_t)y + 1 < h && p[3 + stride] != 0) n = p + stride;
+        if(n) color[x] = lv_color_to_u16(lv_color_make(n[2], n[1], n[0]));
+    }
+}
+
 static void upload_rows(uint32_t at, const strip_of_t * s, const uint8_t * changed)
 {
     const uint32_t stride = s->src->header.stride, end = s->from + s->rows;
@@ -678,6 +698,7 @@ static void upload_rows(uint32_t at, const strip_of_t * s, const uint8_t * chang
         else {
             uint8_t * line_alpha = s->alpha_bytes ? line + s->color_bytes : NULL;
             pg_convert(s->src->header.cf, data + y * stride, s->src->header.w, (uint16_t *)(void *)line, line_alpha);
+            if(line_alpha) color_edges(s, y, (uint16_t *)(void *)line);
             pg_vram_upload(at + row * s->color_bytes, line, s->color_bytes);
             if(line_alpha) pg_vram_upload(alphas + row * s->alpha_bytes, line_alpha, s->alpha_bytes);
         }
@@ -725,11 +746,14 @@ static uint16_t find_image(strip_of_t * s, uint8_t * format)
     uint8_t * const flag = changed + sizeof(uint32_t) * s->rows;
     const uint32_t bytes = id.w * lv_color_format_get_size(header->cf == LV_COLOR_FORMAT_RGB565A8 ? LV_COLOR_FORMAT_RGB565 : header->cf);
     bool any = false, opaque = s->alpha_bytes > 0;
+    /*If it is gone again although it was here a moment ago, it will not stay this time either*/
+    const bool in_vain = known == NULL && times_asked(key) > 1u;
     for(uint32_t i = 0; i < s->rows; i++) {
         const uint32_t y = s->from + i;
-        sum[i] = row_sum(s->src->data + y * id.stride, bytes);
-        if(header->cf == LV_COLOR_FORMAT_RGB565A8) sum[i] ^= row_sum(s->src->data + id.h * id.stride + y * (id.stride / 2), id.w) * 31u;
-        flag[i] = known == NULL || known->sum[i] != sum[i];
+        if(in_vain) sum[i] = 0;
+        else sum[i] = row_sum(s->src->data + y * id.stride, bytes);
+        if(!in_vain && header->cf == LV_COLOR_FORMAT_RGB565A8) sum[i] ^= row_sum(s->src->data + id.h * id.stride + y * (id.stride / 2), id.w) * 31u;
+        flag[i] = known == NULL || known->unknown || known->sum[i] != sum[i];
         any |= flag[i];
         if(flag[i] && opaque) opaque = opaque_row(s, y);
     }
@@ -747,6 +771,7 @@ static uint16_t find_image(strip_of_t * s, uint8_t * format)
     }
     if(at != PG_NO_ENTRY) {
         known->refresh_id = pg.refresh_id;
+        known->unknown = in_vain;
         memcpy(known->sum, sum, s->rows * sizeof(uint32_t));
         *format = s->alpha_bytes == 0 || known->opaque ? (*format == GPU_IMAGE_RGB565A8 ? GPU_IMAGE_RGB565 : *format) : *format;
         if(known->opaque) s->alpha_bytes = 0;

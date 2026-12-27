@@ -90,6 +90,8 @@ uint16_t pg_vram_find(uint64_t key)
     for(uint16_t i = v.bucket[bucket_of(k)]; i != NONE; i = v.entry[i].next) {
         pg_entry_t * e = &v.entry[i];
         if(e->key[0] != k[0] || e->key[1] != k[1]) continue;
+        /*What the whole refresh needs; each thing counts once*/
+        if((int16_t)(e->pass - pg.first_pass) < 0) pg.needed += e->size;
         e->pass = pg.pass;
         pg.stats.vram_hits++;
         return i;
@@ -192,6 +194,7 @@ uint16_t pg_vram_add(uint64_t key, uint32_t size, void * note)
     else if(v.loan == NONE) v.loan = i;
     /*Things that are drawn at once and never again may use the same place in turn*/
     v.newest = key == 0 && pg.mode != PG_RECORD ? prev : i;
+    pg.needed += units;
     pg.stats.vram_misses++;
     return i;
 }

@@ -22,9 +22,9 @@ LIMITS = {"indexed": (700, 0), "images": (2300, 160), "widgets": (700, 40), "cro
 SCENES = ("shapes", "shadows", "texts", "indexed", "images", "widgets", "crowded")
 
 names = [f"{theme}-{scene}-{i}" for theme in ("dark", "light") for scene in SCENES for i in range(6)]
-SMALL = {"Multiple ARGB images": (150, 0), "Rotated ARGB images": (900, 250), "Containers": (150, 0), "Containers with overlay": (150, 0),
+SMALL = {"Multiple ARGB images": (150, 0), "Rotated ARGB images": (700, 180), "Containers": (150, 0), "Containers with overlay": (150, 0),
          "Containers with opa": (700, 0), "Containers with opa_layer": (700, 0), "Containers with scrolling": (200, 0), "Widgets demo": (100, 0),
-         "Gradients": (10, 0), "Faded widgets": (12000, 0), "Turned widgets": (1400, 550), "Turned button": (450, 230), "Clipped widgets": (300, 5), "Portraits": (4000, 0)}
+         "Gradients": (10, 0), "Faded widgets": (12000, 0), "Turned widgets": (1000, 300), "Turned button": (450, 120), "Clipped widgets": (300, 5), "Portraits": (4000, 0)}
 
 
 def widgets(say):
