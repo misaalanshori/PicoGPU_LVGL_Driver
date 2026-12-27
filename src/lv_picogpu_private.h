@@ -83,6 +83,7 @@ bool pg_draw_known_layer(lv_draw_task_t * t, uint64_t key);
 bool pg_layer_is_ours(lv_layer_t * layer);
 void pg_layer_deleted(lv_layer_t * layer);
 int32_t pg_layer_dispatch(lv_layer_t * layer);
+void pg_layer_watch(void);
 
 /** The GPU has drawn it: there is nothing left to do */
 bool pg_layer_is_drawn(const lv_layer_t * layer);

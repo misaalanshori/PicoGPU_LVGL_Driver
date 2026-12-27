@@ -6,7 +6,7 @@
 Both run on this PC: the driver talks to the PicoGPU firmware's own drawing code,
 taken from ../PicoGPU. Needs the Zig compiler (zig) and Python with Pillow.
 """
-import argparse, concurrent.futures as cf, pathlib, sys
+import argparse, concurrent.futures as cf, os, pathlib, subprocess, sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import harness
 
@@ -63,6 +63,14 @@ def anything(say):
         results = list(ex.map(one, cases))
     for _, lines in results:
         say("\n".join(lines))
+    # Too little memory for LVGL's layers: there may be gaps, but it has to go on
+    try:
+        r = subprocess.run([exe, "gpu", harness.OUT / "scarce.bin"], env={**os.environ, "SEEDS": a.seeds, "EAT": "300000"}, capture_output=True, text=True, errors="replace", timeout=100)
+        say(f"random, no memory for layers: {r.stdout.count('no memory for a layer')} gaps, {'PASS' if r.returncode == 0 else f'FAIL, code {r.returncode}'}")
+        results.append((r.returncode == 0, []))
+    except subprocess.TimeoutExpired:
+        say("random, no memory for layers: FAIL, it hangs")
+        results.append((False, []))
     return all(ok for ok, _ in results)
 
 

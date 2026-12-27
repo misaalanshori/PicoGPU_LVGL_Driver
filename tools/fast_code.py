@@ -4,7 +4,7 @@ The program runs from flash through a cache of 16 KB, but LVGL's most used funct
 four times that. So the CPU often waits for the flash. In platformio.ini:
 
     extra_scripts = post:../PicoGPU_LVGL_Driver/tools/fast_code.py
-    custom_fast_code = 48     ; KB of RAM, 48 if this line is missing
+    custom_fast_code = 24     ; KB of RAM, 24 if this line is missing
 
 fast_code.txt lists the functions, the most worthwhile ones first. It comes from
 test/benchmark/run.py --profile.
@@ -32,7 +32,7 @@ def base(name):  # without what the compiler appends to parts and variants of a 
 
 
 def move(target, source, env):
-    limit = float(env.GetProjectOption("custom_fast_code", "48")) * 1024
+    limit = float(env.GetProjectOption("custom_fast_code", "24")) * 1024
     rank = {}
     for line in (HERE / "fast_code.txt").read_text().split():
         rank.setdefault(line, len(rank))

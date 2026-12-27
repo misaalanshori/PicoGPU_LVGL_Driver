@@ -64,6 +64,7 @@ void host_start(int argc, char **argv) {
     host_open(argc, argv);
     lv_init();
     lv_tick_set_cb(tick);
+    if (getenv("EAT")) lv_malloc((size_t)atoi(getenv("EAT"))); /* less memory for LVGL */
     host_display();
 }
 

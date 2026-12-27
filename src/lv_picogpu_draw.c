@@ -1254,7 +1254,10 @@ static int32_t dispatch_cb(lv_draw_unit_t * unit, lv_layer_t * layer)
         t->state = LV_DRAW_TASK_STATE_FINISHED;
         taken++;
     }
-    if(taken == 0) return LV_DRAW_UNIT_IDLE;
+    if(taken == 0) {
+        pg_layer_watch();
+        return LV_DRAW_UNIT_IDLE;
+    }
     lv_draw_dispatch_request();
     return taken;
 }

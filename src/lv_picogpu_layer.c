@@ -29,6 +29,7 @@ typedef struct {
     state_t state;
     uint32_t count, limit; /*tasks*/
     uint64_t key;          /*of its contents; 0: unknown*/
+    bool waiting;          /*for memory*/
 } held_t;
 
 static held_t * held_of(const lv_layer_t * layer)
@@ -84,6 +85,35 @@ static void finish(lv_layer_t * layer)
         t->state = LV_DRAW_TASK_STATE_FINISHED;
     }
     if(held_of(layer)) held_of(layer)->state = DRAWN;
+}
+
+/*Better a gap in the picture than LVGL waiting forever for memory*/
+static void give_up(lv_layer_t * layer)
+{
+    LV_LOG_WARN("PicoGPU: no memory for a layer of %d x %d", (int)lv_area_get_width(&layer->buf_area), (int)lv_area_get_height(&layer->buf_area));
+    finish(layer);
+}
+
+/*If there is no memory for a layer, LVGL tries again and again. But there may never be any: for
+ *layers in each other, or if the one that has it can only be drawn after this one. Called
+ *each time that nothing can be drawn on the screen.*/
+void pg_layer_watch(void)
+{
+    static uint32_t before, same;
+    uint32_t now = 0;
+    lv_layer_t * waiting = NULL;
+    for(lv_layer_t * l = pg.disp->layer_head->next; l; l = l->next) {
+        for(const lv_draw_task_t * t = l->draw_task_head; t; t = t->next) now = now * 31u + (uint32_t)t->state + 1u;
+        now = now * 31u + (l->draw_buf != NULL);
+        const held_t * h = held_of(l);
+        if(h && l->draw_buf == NULL && l->draw_task_head && (h->state == HOST || (h->state == HELD && h->waiting))) waiting = l;
+    }
+    same = now == before ? same + 1u : 0;
+    before = now;
+    if(same < 100u || waiting == NULL) return;
+    same = 0;
+    give_up(waiting);
+    lv_draw_dispatch_request();
 }
 
 /*---------------------------------------------------
@@ -329,25 +359,31 @@ int32_t pg_layer_dispatch(lv_layer_t * layer)
         return 1;
     }
 
-    const uint64_t key = hash_tasks(PG_HASH_START, layer);
-    h->key = key;
-    if(key != 0 && pg_draw_known_layer(task, key)) {
+    /*LVGL gives a layer no alpha values if it expects the widget to cover everything. It is
+     *wrong about gradients with transparent parts, for example. Nothing has been drawn yet, so
+     *that can be changed.*/
+    const lv_color_format_t wanted = layer->color_format;
+    layer->color_format = LV_COLOR_FORMAT_ARGB8888;
+    h->key = hash_tasks(PG_HASH_START, layer);
+    if(h->key != 0 && pg_draw_known_layer(task, h->key)) {
         finish(layer);
         lv_draw_dispatch_request();
         return 1;
     }
-    if(lv_draw_layer_alloc_buf(layer) == NULL) {
-        /*Another layer may give its memory back soon. If there is none, better a gap in the
-         *picture than LVGL waiting forever.*/
-        for(const lv_layer_t * l = pg.disp->layer_head->next; l; l = l->next) if(l->draw_buf) return LV_DRAW_UNIT_IDLE;
-        LV_LOG_WARN("PicoGPU: no memory for a layer of %d x %d", (int)lv_area_get_width(&layer->buf_area), (int)lv_area_get_height(&layer->buf_area));
-        finish(layer);
+    if(lv_draw_layer_alloc_buf(layer) == NULL && wanted != LV_COLOR_FORMAT_ARGB8888) {
+        /*There may be memory for half as much*/
+        layer->color_format = wanted;
+        h->key = 0;
+        if(lv_draw_layer_alloc_buf(layer)) lv_draw_buf_clear(layer->draw_buf, NULL);
+    }
+    if(layer->draw_buf == NULL) {
+        /*Another layer may give its memory back soon*/
+        for(const lv_layer_t * l = pg.disp->layer_head->next; l; l = l->next) if(l->draw_buf) h->waiting = true;
+        if(h->waiting) return LV_DRAW_UNIT_IDLE;
+        give_up(layer);
         lv_draw_dispatch_request();
         return 1;
     }
-    /*Without alpha values LVGL expects the widget to cover everything and does not clear the
-     *buffer. A gradient with transparent parts does not.*/
-    if(!lv_color_format_has_alpha(layer->color_format)) lv_draw_buf_clear(layer->draw_buf, NULL);
     to_host(layer);
     return LV_DRAW_UNIT_IDLE;
 }
