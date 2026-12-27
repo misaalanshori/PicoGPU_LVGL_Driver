@@ -118,7 +118,7 @@ display. Leave enough RAM for the rest: Wi-Fi wants 30 KB or more.
 | | |
 |---|---|
 | `LV_OBJ_STYLE_CACHE 1` | Up to 10 % less time, for 8 bytes per widget |
-| `LV_DRAW_LAYER_SIMPLE_BUF_SIZE (100 * 1024)` | Up to 30 % less for transparent widgets: LVGL draws them in fewer pieces. The GPU draws these, so the memory is only needed if it cannot |
+| `LV_DRAW_LAYER_SIMPLE_BUF_SIZE (100 * 1024)` | Up to a quarter less for transparent widgets, because LVGL divides them into fewer pieces. Only if the GPU cannot draw one, LVGL needs that much of its memory |
 
 The driver itself uses about 35 KB of RAM, and its list of commands grows to 32 KB if a
 picture needs that. `list_size` in the configuration sets another limit.
