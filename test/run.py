@@ -65,7 +65,7 @@ def anything(say):
         say("\n".join(lines))
     # Too little memory for LVGL's layers: there may be gaps, but it has to go on
     try:
-        r = subprocess.run([exe, "gpu", harness.OUT / "scarce.bin"], env={**os.environ, "SEEDS": a.seeds, "EAT": "300000"}, capture_output=True, text=True, errors="replace", timeout=100)
+        r = subprocess.run([exe, "gpu", harness.OUT / "scarce.bin"], env={**os.environ, "SEEDS": a.seeds, "EAT": "340000"}, capture_output=True, text=True, errors="replace", timeout=100)
         say(f"random, no memory for layers: {r.stdout.count('no memory for a layer')} gaps, {'PASS' if r.returncode == 0 else f'FAIL, code {r.returncode}'}")
         results.append((r.returncode == 0, []))
     except subprocess.TimeoutExpired:
