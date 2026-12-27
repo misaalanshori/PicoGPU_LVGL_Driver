@@ -45,8 +45,9 @@ bool pg_layer_is_ours(lv_layer_t * layer)
     if(root != pg.disp->layer_head || root->color_format != PG_COLOR_FORMAT) return false;
     if(layer->color_format != LV_COLOR_FORMAT_ARGB8888 && layer->color_format != LV_COLOR_FORMAT_RGB565) return false;
     if(layer->user_data == NULL) {
-        /*What is in a layer that LVGL's renderer already has goes there too*/
-        if(layer->parent != root && (held_of(layer->parent) == NULL || held_of(layer->parent)->state != HELD)) return false;
+        /*What is in a layer that LVGL's renderer already has goes there too. It may also be the
+         *first thing in that layer, and then nobody has asked about the outer one yet.*/
+        if(layer->parent != root && !pg_layer_is_ours(layer->parent)) return false;
         held_t * h = calloc(1, sizeof(held_t));
         if(h) h->limit = MANY_TASKS;
         layer->user_data = h;
@@ -124,6 +125,7 @@ static void to_host(lv_layer_t * layer)
     held_t * h = held_of(layer);
     if(h == NULL || h->state != HELD) return;
     h->state = HOST;
+    if(layer->draw_buf == NULL) layer->color_format = LV_COLOR_FORMAT_ARGB8888; /*see pg_layer_dispatch()*/
     for(lv_draw_task_t * t = layer->draw_task_head; t; t = t->next) {
         if(t->state != LV_DRAW_TASK_STATE_WAITING && t->state != LV_DRAW_TASK_STATE_BLOCKED) continue;
         t->preference_score = 100;
