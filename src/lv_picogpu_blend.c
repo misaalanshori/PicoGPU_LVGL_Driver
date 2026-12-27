@@ -127,10 +127,15 @@ static void shape_row(int32_t x, int32_t y, const uint8_t * m, int32_t len, cons
 /*-----------------
  * Images
  *----------------*/
+static inline uint16_t rgb565(uint32_t r, uint32_t g, uint32_t b)
+{
+    return (uint16_t)((r & 0xF8u) << 8 | (g & 0xFCu) << 3 | b >> 3);
+}
+
 bool pg_convert(lv_color_format_t cf, const uint8_t * src, int32_t n, uint16_t * color, uint8_t * alpha)
 {
     int32_t i;
-    if(alpha) memset(alpha, 255, (size_t)n);
+    if(alpha && cf != LV_COLOR_FORMAT_ARGB8888 && cf != LV_COLOR_FORMAT_AL88) memset(alpha, 255, (size_t)n);
     switch(cf) {
         case LV_COLOR_FORMAT_RGB565:
             memcpy(color, src, (size_t)n * 2);
@@ -139,21 +144,31 @@ bool pg_convert(lv_color_format_t cf, const uint8_t * src, int32_t n, uint16_t *
             for(i = 0; i < n; i++) color[i] = (uint16_t)(src[2 * i] << 8 | src[2 * i + 1]);
             return true;
         case LV_COLOR_FORMAT_RGB888:
-            for(i = 0; i < n; i++, src += 3) color[i] = lv_color_to_u16(lv_color_make(src[2], src[1], src[0]));
+            for(i = 0; i < n; i++, src += 3) color[i] = rgb565(src[2], src[1], src[0]);
             return true;
         case LV_COLOR_FORMAT_ARGB8888:
         case LV_COLOR_FORMAT_XRGB8888:
+            /*LVGL aligns them, so that a pixel can be read at once*/
+            if(((uintptr_t)src & 3u) == 0) {
+                const uint32_t * p = (const uint32_t *)(const void *)src;
+                for(i = 0; i < n; i++) {
+                    const uint32_t c = p[i];
+                    color[i] = (uint16_t)((c >> 8 & 0xF800u) | (c >> 5 & 0x07E0u) | (c >> 3 & 0x001Fu));
+                    if(alpha && cf == LV_COLOR_FORMAT_ARGB8888) alpha[i] = (uint8_t)(c >> 24);
+                }
+                return true;
+            }
             for(i = 0; i < n; i++, src += 4) {
-                color[i] = lv_color_to_u16(lv_color_make(src[2], src[1], src[0]));
+                color[i] = rgb565(src[2], src[1], src[0]);
                 if(alpha && cf == LV_COLOR_FORMAT_ARGB8888) alpha[i] = src[3];
             }
             return true;
         case LV_COLOR_FORMAT_L8:
-            for(i = 0; i < n; i++) color[i] = lv_color_to_u16(lv_color_make(src[i], src[i], src[i]));
+            for(i = 0; i < n; i++) color[i] = rgb565(src[i], src[i], src[i]);
             return true;
         case LV_COLOR_FORMAT_AL88:
             for(i = 0; i < n; i++, src += 2) {
-                color[i] = lv_color_to_u16(lv_color_make(src[0], src[0], src[0]));
+                color[i] = rgb565(src[0], src[0], src[0]);
                 if(alpha) alpha[i] = src[1];
             }
             return true;

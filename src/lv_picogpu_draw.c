@@ -659,13 +659,13 @@ static bool opaque_row(const strip_of_t * s, uint32_t y)
 /*Smoothing mixes the colors of neighbours, also that of a transparent pixel, which is mostly
  *black. Around a turned image that would be a dark line. So these pixels get the color of
  *one next to them that can be seen.*/
-static void color_edges(const strip_of_t * s, uint32_t y, uint16_t * color)
+static void color_edges(const strip_of_t * s, uint32_t y, uint16_t * color, const uint8_t * alpha)
 {
     if(s->src->header.cf != LV_COLOR_FORMAT_ARGB8888) return;
     const int32_t w = s->src->header.w, h = s->src->header.h, stride = (int32_t)s->src->header.stride;
     const uint8_t * p = s->src->data + (int32_t)y * stride;
     for(int32_t x = 0; x < w; x++, p += 4) {
-        if(p[3] != 0) continue;
+        if(alpha[x] != 0) continue;
         const uint8_t * n = NULL;
         if(x > 0 && p[-1] != 0) n = p - 4;
         else if(x + 1 < w && p[7] != 0) n = p + 4;
@@ -698,7 +698,7 @@ static void upload_rows(uint32_t at, const strip_of_t * s, const uint8_t * chang
         else {
             uint8_t * line_alpha = s->alpha_bytes ? line + s->color_bytes : NULL;
             pg_convert(s->src->header.cf, data + y * stride, s->src->header.w, (uint16_t *)(void *)line, line_alpha);
-            if(line_alpha) color_edges(s, y, (uint16_t *)(void *)line);
+            if(line_alpha) color_edges(s, y, (uint16_t *)(void *)line, line_alpha);
             pg_vram_upload(at + row * s->color_bytes, line, s->color_bytes);
             if(line_alpha) pg_vram_upload(alphas + row * s->alpha_bytes, line_alpha, s->alpha_bytes);
         }

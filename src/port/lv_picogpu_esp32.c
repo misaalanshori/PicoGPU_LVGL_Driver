@@ -102,34 +102,48 @@ void gpu_hal_cs_deassert(void)
     gpio_set_level(cfg.cs, 1);
 }
 
-/*BUSY is usually over in microseconds, so it is worth waiting without giving the CPU
- *away. But a GPU that is starting is busy for seconds, and then the other tasks,
- *among them the one that feeds the watchdog, need their time.*/
-#define PATIENCE 20000 /*[us]*/
-static int64_t busy_since; /*0: not busy when somebody looked last*/
+/*BUSY is usually over in microseconds, so the SDK looks at it every 2 us at first. If it takes
+ *longer the GPU has a lot to draw, and other tasks can have the CPU until BUSY falls.*/
+static SemaphoreHandle_t not_busy;
+
+static void IRAM_ATTR busy_isr(void * arg)
+{
+    (void)arg;
+    BaseType_t woken = pdFALSE;
+    gpio_intr_disable(cfg.busy);
+    xSemaphoreGiveFromISR(not_busy, &woken);
+    if(woken) portYIELD_FROM_ISR();
+}
 
 bool gpu_hal_busy(void)
 {
     wait_for_dma(); /*BUSY means nothing before the end of the transfer*/
-    if(gpio_get_level(cfg.busy) == 0) {
-        busy_since = 0;
-        return false;
-    }
-    if(busy_since == 0) busy_since = esp_timer_get_time();
-    return true;
+    return gpio_get_level(cfg.busy) != 0;
 }
 
 void gpu_hal_delay_us(uint32_t us)
 {
-    static uint32_t owed; /*the SDK adds up what it waits, so it has to be right on average*/
-    if(busy_since == 0 || esp_timer_get_time() - busy_since < PATIENCE) {
+    static int64_t ahead; /*the SDK adds up what it waits, so it has to be right on average*/
+    if(us >= 1000) { /*between two attempts to find a GPU that is starting*/
+        vTaskDelay(pdMS_TO_TICKS(us / 1000));
+        return;
+    }
+    if(us < 10 || not_busy == NULL) {
         esp_rom_delay_us(us);
         return;
     }
-    owed += us;
-    if(owed < portTICK_PERIOD_MS * 1000) return;
-    owed = 0;
-    vTaskDelay(1);
+    if(ahead >= us) {
+        ahead -= us;
+        return;
+    }
+    const int64_t from = esp_timer_get_time();
+    xSemaphoreTake(not_busy, 0);
+    gpio_intr_enable(cfg.busy);
+    /*It may have fallen just before that*/
+    if(gpio_get_level(cfg.busy) != 0) xSemaphoreTake(not_busy, 1);
+    gpio_intr_disable(cfg.busy);
+    ahead += esp_timer_get_time() - from - us;
+    if(ahead < 0) ahead = 0;
 }
 
 static uint8_t * send(uint8_t * buf, uint32_t len)
@@ -264,6 +278,14 @@ const lv_picogpu_port_t * lv_picogpu_esp32_init(const lv_picogpu_esp32_config_t 
     reader = add_device(cfg.read_hz);
     set_write_clock(2000000);
 
+    gpio_set_intr_type(cfg.te, GPIO_INTR_POSEDGE);
+    gpio_set_intr_type(cfg.busy, GPIO_INTR_NEGEDGE);
+    gpio_install_isr_service(0); /*it is no problem if the application did already*/
+    gpio_isr_handler_add(cfg.te, te_isr, NULL);
+    gpio_isr_handler_add(cfg.busy, busy_isr, NULL);
+    gpio_intr_disable(cfg.busy);
+    not_busy = xSemaphoreCreateBinary();
+
     /*A known state, also if only the ESP32 has been restarted*/
     if(!lv_picogpu_esp32_reset()) {
         ESP_LOGE(TAG, "no answer from the GPU: check its power and the wires");
@@ -276,9 +298,6 @@ const lv_picogpu_port_t * lv_picogpu_esp32_init(const lv_picogpu_esp32_config_t 
     ESP_LOGI(TAG, "SPI at %.1f MHz", clock_hz / 1e6);
     if(clock_hz < cfg.write_hz) ESP_LOGW(TAG, "the wiring does not allow the configured %.1f MHz", cfg.write_hz / 1e6);
 
-    gpio_set_intr_type(cfg.te, GPIO_INTR_POSEDGE);
-    gpio_install_isr_service(0); /*it is no problem if the application did already*/
-    gpio_isr_handler_add(cfg.te, te_isr, NULL);
     return &port;
 }
 
