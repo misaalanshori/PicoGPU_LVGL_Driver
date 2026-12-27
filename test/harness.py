@@ -88,7 +88,7 @@ def build_now(name, lvgl, picogpu, conf_dir, sources, flags=(), cpp=()):
     return exe
 
 
-def compare(exe, tolerance, names=None, shots=False, H=360, say=print, env=None, tag=""):
+def compare(exe, tolerance, names=None, shots=False, W=640, H=360, say=print, env=None, tag=""):
     """Runs both renderers. tolerance: by the scene's name, how many pixels may
     differ by one step in a channel, and how many by more. Others may not differ.
     names: of the pictures; None if the program prints them as "PICTURE name"."""

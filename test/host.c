@@ -6,23 +6,33 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef HOST_WIDTH
+#define HOST_WIDTH 640
+#endif
 #ifndef HOST_HEIGHT
 #define HOST_HEIGHT 360
 #endif
-enum { W = 640, H = HOST_HEIGHT, TOP = (480 - H) / 2 };
+#ifndef HOST_PROFILE
+#define HOST_PROFILE GPU_PROFILE_640x480_SINGLE
+#endif
+enum { W = HOST_WIDTH, H = HOST_HEIGHT };
 bool host_gpu, host_always_alpha;
 static FILE *out;
 static uint32_t now;
-static uint8_t sw_screen[W * H];
+static int cur_w = W, cur_h = H;
+static uint8_t cur_profile = HOST_PROFILE;
+static uint8_t sw_screen[2560 * 1440];
+static lv_display_t *sw_disp;
+static uint8_t sw_buf[2560 * 60 * 2] __attribute__((aligned(4)));
 
 static uint32_t tick(void) { return now; }
 
-/* The original demo's way to the screen: LVGL renders 20 rows of RGB565 at a
+/* The original demo's way to the screen: LVGL renders rows of RGB565 at a
  * time, and the upper bits of each channel go to an RGB332 buffer. */
 static void sw_flush(lv_display_t *d, const lv_area_t *a, uint8_t *px) {
     const uint16_t *c = (const uint16_t *)px;
     for (int y = a->y1; y <= a->y2; y++) for (int x = a->x1; x <= a->x2; x++, c++) {
-        sw_screen[y * W + x] = (uint8_t)((*c >> 13 & 7) << 5 | (*c >> 8 & 7) << 2 | (*c >> 3 & 3));
+        sw_screen[y * cur_w + x] = (uint8_t)((*c >> 13 & 7) << 5 | (*c >> 8 & 7) << 2 | (*c >> 3 & 3));
     }
     lv_display_flush_ready(d);
 }
@@ -46,18 +56,37 @@ void host_open(int argc, char **argv) {
 
 void host_display(void) {
     lv_log_register_print_cb(print);
+    cur_w = W;
+    cur_h = H;
+    cur_profile = HOST_PROFILE;
     if (host_gpu) {
         const lv_picogpu_port_t port = { .buffer = batch[0], .buffer_size = GPU_BATCH_MAX, .send = send };
-        const lv_picogpu_config_t config = { .profile = GPU_PROFILE_640x480_SINGLE, .hor_res = W, .ver_res = H,
+        const lv_picogpu_config_t config = { .profile = HOST_PROFILE, .hor_res = W, .ver_res = H,
                                              .list_size = getenv("LIST") ? (uint32_t)atoi(getenv("LIST")) : 0 };
         if (!lv_picogpu_create(&port, &config)) { printf("no display\n"); exit(2); }
     } else {
-        static uint8_t buf[W * 60 * 2] __attribute__((aligned(4)));
         const int rows = getenv("SW_ROWS") ? atoi(getenv("SW_ROWS")) : 20;
-        lv_display_t *d = lv_display_create(W, H);
-        lv_display_set_flush_cb(d, sw_flush);
-        lv_display_set_buffers(d, buf, NULL, (uint32_t)(W * rows * 2), LV_DISPLAY_RENDER_MODE_PARTIAL);
+        sw_disp = lv_display_create(W, H);
+        lv_display_set_flush_cb(sw_disp, sw_flush);
+        lv_display_set_buffers(sw_disp, sw_buf, NULL, (uint32_t)(W * rows * 2), LV_DISPLAY_RENDER_MODE_PARTIAL);
     }
+}
+
+bool host_reconfigure(const lv_picogpu_config_t *config) {
+    if (host_gpu) {
+        lv_picogpu_config_t c = *config;
+        c.list_size = getenv("LIST") ? (uint32_t)atoi(getenv("LIST")) : c.list_size;
+        if (!lv_picogpu_reconfigure(&c)) return false;
+    } else {
+        const int rows = getenv("SW_ROWS") ? atoi(getenv("SW_ROWS")) : 20;
+        lv_display_set_resolution(sw_disp, config->hor_res, config->ver_res);
+        lv_display_set_buffers(sw_disp, sw_buf, NULL, (uint32_t)(config->hor_res * rows * 2), LV_DISPLAY_RENDER_MODE_PARTIAL);
+        memset(sw_screen, 0, (size_t)config->hor_res * (size_t)config->ver_res);
+    }
+    cur_w = (int)config->hor_res;
+    cur_h = (int)config->ver_res;
+    cur_profile = config->profile;
+    return true;
 }
 
 void host_start(int argc, char **argv) {
@@ -73,10 +102,16 @@ void host_run(uint32_t ms) {
 }
 
 void host_record(void) {
-    if (!host_gpu) { fwrite(sw_screen, 1, sizeof sw_screen, out); return; }
+    if (!host_gpu) { fwrite(sw_screen, 1, (size_t)cur_w * (size_t)cur_h, out); return; }
     const uint8_t *s = test_gpu_screen();
-    for (int i = 0; i < 640 * TOP; i++) if (s[i] || s[640 * (TOP + H) + i]) { printf("drawn outside of LVGL's screen\n"); exit(1); }
-    fwrite(s + 640 * TOP, 1, W * H, out);
+    gpu_profile_info_t info;
+    const int pw = gpu_profile_info(cur_profile, &info) ? info.width : cur_w;
+    const int ph = gpu_profile_info(cur_profile, &info) ? info.height : cur_h;
+    const int top = (ph - cur_h) / 2;
+    if (pw == cur_w && top > 0) {
+        for (int i = 0; i < pw * top; i++) if (s[i] || s[pw * (top + cur_h) + i]) { printf("drawn outside of LVGL's screen\n"); exit(1); }
+    }
+    fwrite(s + pw * top, 1, (size_t)cur_w * (size_t)cur_h, out);
 }
 
 void host_finish(void) {
