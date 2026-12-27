@@ -20,10 +20,12 @@ static void refresh_cb(lv_event_t * e);
 static void delete_cb(lv_event_t * e);
 static void check_cb(lv_timer_t * timer);
 static void check_gpu(void);
+static void redraw_all(void);
 
 /*How much LVGL gets at a time*/
 #define PATIENCE 8u /*refreshes until everything is tried again...*/
 #define MODEST   4u /*...or this many in a row that needed little*/
+static uint32_t no_pixels[4]; /*LVGL wants a buffer. Nothing is ever written into it.*/
 static struct {
     uint32_t size;      /*bytes, as if the pixels were in the host's memory*/
     uint32_t calm;      /*refreshes since the last change*/
@@ -60,6 +62,8 @@ const lv_picogpu_stats_t * lv_picogpu_get_stats(void)
 /*Also after a reset of the GPU. Everything in its memory is gone then.*/
 static bool configure(void)
 {
+    gpu_profile_info_t screen;
+    if(!gpu_profile_info(pg.config.profile, &screen)) return false;
     gpu_system_config(pg.config.profile, GPU_RESERVE_VM_NO);
     if(gpu_get_profile() != pg.config.profile) return false;
 
@@ -67,14 +71,18 @@ static bool configure(void)
     if(vram < pg.config.reserve) return false;
     vram = (vram - pg.config.reserve) & ~3u;
     const uint32_t row = (uint32_t)pg.config.hor_res * 2u;
+    const uint32_t pair = row * 2u; /*begin_band() draws at least 2 rows*/
     uint32_t surface = pg.config.surface_size ? pg.config.surface_size : vram / 2u;
-    surface -= surface % row;
-    if(surface == 0 || surface + 8192u > vram) return false;
+    surface -= surface % pair;
+    if(surface < pair) surface = pair;
+    if(surface + 2048u > vram) return false;
     pg.surface = 0;
     pg.surface_size = surface;
     pg.cache = surface;
     pg.cache_size = vram - pg.cache;
     pg.reserved = vram;
+    pg.double_buffered = screen.buffers == 2;
+    pg.has_stale = pg.has_next_stale = false;
     pg_list_drop();
     pg_vram_clear();
 
@@ -82,6 +90,10 @@ static bool configure(void)
     if(pg.config.palette) gpu_set_palette(0, pg.config.palette, pg.config.palette_size);
     gpu_set_dither_mode(pg.config.dither ? 2 : 0);
     gpu_fill_screen(0);
+    if(pg.double_buffered) {
+        gpu_swap_buffers();
+        gpu_fill_screen(0);
+    }
     pg.errors_seen = gpu_get_link_errors();
     gpu_batch_begin(pg.port.buffer, pg.port.buffer_size, pg.port.send);
     return true;
@@ -89,7 +101,6 @@ static bool configure(void)
 
 lv_display_t * lv_picogpu_create(const lv_picogpu_port_t * port, const lv_picogpu_config_t * config)
 {
-    static uint32_t no_pixels[4]; /*LVGL wants a buffer. Nothing is ever written into it.*/
     LV_ASSERT_MSG(pg.disp == NULL, "there can be one PicoGPU display");
     memset(&pg, 0, sizeof(pg));
     pg.port = *port;
@@ -140,6 +151,51 @@ void lv_picogpu_set_dither(bool on)
     gpu_set_dither_mode(on ? 2 : 0);
     lv_picogpu_unlock();
     lv_obj_invalidate(lv_display_get_screen_active(pg.disp));
+}
+
+void lv_picogpu_set_palette(const uint16_t * palette, uint16_t count)
+{
+    pg.config.palette = palette;
+    pg.config.palette_size = count;
+    if(pg.disp == NULL || pg.suspended || !palette || count == 0) return;
+    lv_picogpu_lock();
+    gpu_set_palette(0, palette, count);
+    gpu_batch_flush();
+    lv_picogpu_unlock();
+    lv_obj_invalidate(lv_display_get_screen_active(pg.disp));
+}
+
+bool lv_picogpu_reconfigure(const lv_picogpu_config_t * config)
+{
+    if(pg.disp == NULL || config == NULL) return false;
+    const lv_picogpu_config_t old_cfg = pg.config;
+    lv_picogpu_lock();
+    pg_list_drop();
+    gpu_batch_end();
+    pg.config = *config;
+    const bool ok = configure();
+    if(!ok) {
+        pg.config = old_cfg;
+        configure();
+        lv_picogpu_unlock();
+        return false;
+    }
+    gpu_profile_info_t screen;
+    pg.ofs_x = pg.ofs_y = 0;
+    if(gpu_profile_info(config->profile, &screen)) {
+        pg.ofs_x = (screen.width - config->hor_res) / 2;
+        pg.ofs_y = (screen.height - config->ver_res) / 2;
+    }
+    lv_picogpu_unlock();
+
+    pass.size = screen_size();
+    pass.patience = PATIENCE;
+    pass.calm = pass.modest = 0;
+    pg.rest_count = pg.dirty_count = 0;
+    lv_display_set_resolution(pg.disp, config->hor_res, config->ver_res);
+    lv_display_set_buffers(pg.disp, no_pixels, NULL, pass.size, LV_DISPLAY_RENDER_MODE_PARTIAL);
+    redraw_all();
+    return true;
 }
 
 static void flush_cb(lv_display_t * disp, const lv_area_t * area, uint8_t * px_map)
@@ -363,10 +419,28 @@ static void refresh_cb(lv_event_t * e)
             set_pass_size(screen_size());
             pass.calm = 0;
         }
+        /*On double-buffered profiles, the back buffer still lacks what the previous
+         *refresh drew into the front buffer. Add it now so both buffers stay in sync.*/
+        if(pg.double_buffered && pg.disp->inv_p > 0) {
+            lv_area_t dirty = pg.disp->inv_areas[0];
+            for(uint32_t i = 1; i < pg.disp->inv_p; i++) lv_area_join(&dirty, &dirty, &pg.disp->inv_areas[i]);
+            pg.next_stale = dirty;
+            pg.has_next_stale = true;
+            if(pg.has_stale) lv_inv_area(pg.disp, &pg.stale);
+        }
+        else {
+            pg.has_next_stale = false;
+        }
         return;
     }
     if(pg.rest_count > 0 && !pg.suspended) draw_rest();
     lv_picogpu_lock();
+    if(pg.double_buffered && pg.has_next_stale && !pg.suspended) {
+        gpu_swap_buffers();
+        pg.stale = pg.next_stale;
+        pg.has_stale = true;
+        pg.has_next_stale = false;
+    }
     gpu_batch_flush();
     lv_picogpu_unlock();
 }

@@ -45,6 +45,9 @@ typedef struct {
     uint32_t refresh_id;        /**< counts refreshes, never 0 */
 
     bool suspended;             /**< the program has the GPU */
+    bool double_buffered;       /**< profile has two screen buffers; swap after refresh */
+    bool has_stale, has_next_stale;
+    lv_area_t stale, next_stale; /**< area drawn in the previous / current refresh */
     lv_timer_t * check_timer;
     uint32_t errors_seen;
     lv_picogpu_stats_t stats;

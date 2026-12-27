@@ -60,6 +60,13 @@ void lv_picogpu_unlock(void);
 
 void lv_picogpu_set_dither(bool on);
 
+/** Switch the display to another profile, resolution or palette at runtime.
+ * @return false if the GPU rejected the profile; the previous configuration is restored */
+bool lv_picogpu_reconfigure(const lv_picogpu_config_t * config);
+
+/** Update the active palette of an indexed profile without reconfiguring the display */
+void lv_picogpu_set_palette(const uint16_t * palette, uint16_t count);
+
 /** Offset of the part of VRAM that the configuration reserves. After the GPU was reset
  * its contents are gone; lv_picogpu_stats_t.restarts tells. */
 uint32_t lv_picogpu_reserved(void);

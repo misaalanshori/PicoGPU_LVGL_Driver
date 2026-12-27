@@ -338,7 +338,7 @@ static void end_band(void)
     clipped = false;
     const gpu_image_t img = {
         .x = (int16_t)(pg.band.x1 + pg.ofs_x), .y = (int16_t)(pg.band.y1 + pg.ofs_y), .w = w, .h = h, .offset = pg.surface,
-        .src_w = w, .src_h = h, .format = GPU_IMAGE_RGB565, .flags = pg.config.allow_tearing ? 0 : GPU_IMAGE_NO_TEAR, .opacity = GPU_OPAQUE,
+        .src_w = w, .src_h = h, .format = GPU_IMAGE_RGB565, .flags = (pg.config.allow_tearing || pg.double_buffered) ? 0 : GPU_IMAGE_NO_TEAR, .opacity = GPU_OPAQUE,
     };
     gpu_draw_image(&img);
     /*Let the GPU start. It accepts the next transfer while it has some 4 KB to do, so several
