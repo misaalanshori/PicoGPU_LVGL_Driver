@@ -5,16 +5,17 @@
     python test/benchmark/run.py [--save before.txt] [--compare before.txt] [--only Pages] [--port COM3]
 
 Needs pyserial. "ms" is the time for one picture, "host" the part of it in which the ESP32
-works; the rest it waits for the GPU or the SPI.
+works; the rest it waits for the GPU or the SPI. "drawing" is what LVGL and the driver need
+to draw; what is missing are animations, layout, and the program itself.
 """
 import argparse, pathlib, re, sys, time
 import serial, serial.tools.list_ports
 
-LINE = re.compile(r"\[LVGL\] (.+?) +([\d.]+) ms, host +([\d.]+) ms, .*?(\d+) bytes")
+LINE = re.compile(r"\[LVGL\] (.+?) +([\d.]+) ms, host +([\d.]+) ms, drawing +([\d.]+) ms, .*?(\d+) bytes")
 
 
 def results(text):
-    return {m[1]: (float(m[2]), float(m[3]), int(m[4])) for m in LINE.finditer(text)}
+    return {m[1]: (float(m[2]), float(m[3]), float(m[4]), int(m[5])) for m in LINE.finditer(text)}
 
 
 ap = argparse.ArgumentParser()
@@ -49,16 +50,16 @@ if a.save:
 
 old = results(a.compare.read_text(encoding="utf8")) if a.compare else {}
 total = [0.0, 0.0]
-for name, (ms, host, size) in now.items():
-    row = f"{name:26} {ms:7.2f} ms  host {host:7.2f} ms  {size:7} bytes up"
+for name, (ms, host, drawing, size) in now.items():
+    row = f"{name:26} {ms:7.2f} ms  host {host:7.2f}  drawing {drawing:7.2f}  {size:7} bytes up"
     if name in old:
         was = old[name]
-        row += f"   before {was[0]:7.2f} ms ({was[0] / ms:4.2f}x)  host {was[1]:7.2f} ms ({was[1] / host:4.2f}x)  {was[2]:7} bytes"
+        row += f"   before {was[0]:7.2f} ({was[0] / ms:4.2f}x)  {was[1]:7.2f} ({was[1] / host:4.2f}x)  {was[2]:7.2f} ({was[2] / drawing:4.2f}x)  {was[3]:7}"
     print(row)
 if old:
     both = [n for n in now if n in old]
     ratio = lambda i: (lambda p: p ** (1 / len(both)))(__import__("math").prod(old[n][i] / now[n][i] for n in both))
-    print(f"on average {ratio(0):.2f}x as fast, the ESP32's part {ratio(1):.2f}x")
+    print(f"on average {ratio(0):.2f}x as fast, the ESP32's part {ratio(1):.2f}x, drawing {ratio(2):.2f}x")
 for l in text.splitlines():
     if l.strip() and "[LVGL]" not in l:
         print("  " + l)

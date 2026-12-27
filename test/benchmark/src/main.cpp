@@ -30,6 +30,12 @@ esp_err_t __wrap_spi_device_get_trans_result(spi_device_handle_t h, spi_transact
 }
 }
 
+// From the first widget to the last command: what a display driver has an influence on
+static uint32_t s_drawing;
+static void drawing_cb(lv_event_t *e) {
+    s_drawing += lv_event_get_code(e) == LV_EVENT_RENDER_START ? 0u - micros() : micros();
+}
+
 static void picture(void) {
     s_now += STEP;
     scenes_step();
@@ -48,17 +54,17 @@ static void measure(int scene) {
     for (int i = 0; i < WARM_UP; i++) picture();
     finish();
     const lv_picogpu_stats_t before = *lv_picogpu_get_stats();
-    s_waited = 0;
+    s_waited = s_drawing = 0;
     profile_start();
     const uint32_t from = micros();
     float n = 0;
     while (n < PICTURES && micros() - from < LONGEST) { picture(); n++; }
-    const uint32_t mine = micros() - from - s_waited;
+    const uint32_t mine = micros() - from - s_waited, drawing = s_drawing;
     finish();
     const uint32_t all = micros() - from;
     const lv_picogpu_stats_t *now = lv_picogpu_get_stats();
-    printf("[LVGL] %-26s %8.2f ms, host %7.2f ms, areas %5.1f, tasks %6.1f, slow %6.1f, uploads %6.1f, %8.0f bytes, lost %u\r\n",
-           scenes_name(scene), all / n / 1000, mine / n / 1000, (now->areas - before.areas) / n, (now->tasks - before.tasks) / n,
+    printf("[LVGL] %-26s %8.2f ms, host %7.2f ms, drawing %7.2f ms, areas %5.1f, tasks %6.1f, slow %6.1f, uploads %6.1f, %8.0f bytes, lost %u\r\n",
+           scenes_name(scene), all / n / 1000, mine / n / 1000, drawing / n / 1000, (now->areas - before.areas) / n, (now->tasks - before.tasks) / n,
            (now->slow_tasks - before.slow_tasks) / n, (now->vram_misses - before.vram_misses) / n, (now->upload_bytes - before.upload_bytes) / n, (unsigned)now->lost_transfers);
     profile_print();
 }
@@ -79,8 +85,13 @@ void setup() {
     config.profile = GPU_PROFILE_640x480_SINGLE;
     config.hor_res = 640;
     config.ver_res = 480;
+#ifdef SURFACE
+    config.surface_size = SURFACE;
+#endif
     config.allow_tearing = true; // the display would only add its 60 Hz to the numbers
     if (!port || !lv_picogpu_create(port, &config)) { printf("[LVGL] no PicoGPU\r\n"); return; }
+    lv_display_add_event_cb(lv_display_get_default(), drawing_cb, LV_EVENT_RENDER_START, nullptr);
+    lv_display_add_event_cb(lv_display_get_default(), drawing_cb, LV_EVENT_RENDER_READY, nullptr);
     printf("[LVGL] SPI at %.1f MHz, heap %u\r\n", lv_picogpu_esp32_clock() / 1e6, (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
 }
 

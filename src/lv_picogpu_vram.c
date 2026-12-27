@@ -163,10 +163,10 @@ uint16_t pg_vram_add(uint64_t key, uint32_t size, void * note)
     }
     uint16_t prev = NONE;
     /*Letters that have been collected but not drawn yet may be pushed out*/
-    if(pg.mode != PG_RECORD) pg_flush_glyphs();
+    if(pg.mode != PG_RECORD) pg_flush_letters();
     if(!have_entry() || (!make_room(units, false, &prev) && !make_room(units, true, &prev))) {
         /*Everything belongs to recorded commands*/
-        pg_flush_glyphs();
+        pg_flush_letters();
         pg_list_spill();
         if(!have_entry() || !make_room(units, true, &prev)) {
             free(note);
@@ -198,7 +198,9 @@ uint16_t pg_vram_add(uint64_t key, uint32_t size, void * note)
 
 void pg_vram_upload(uint32_t offset, const uint8_t * data, uint32_t size)
 {
+    lv_picogpu_lock();
     gpu_upload_vram(offset, GPU_BLIT_RAW, data, size);
+    lv_picogpu_unlock();
     pg.stats.upload_bytes += size;
 }
 

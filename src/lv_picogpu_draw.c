@@ -6,12 +6,14 @@
  *   text                each letter is uploaded once, then drawn by reference
  *   rounded rectangles, LVGL renders the smallest example of the shape once; its
  *   borders, shadows    corners stay in VRAM, the straight parts are rectangles
+ *   gradients           one line across it and its corners stay in VRAM
  *   images              uploaded when their pixels change; the GPU scales,
  *                       rotates and blends them
  *   layers              see lv_picogpu_layer.c
  *   everything else     see lv_picogpu_blend.c
  */
 #include "lv_picogpu_private.h"
+#include "src/draw/sw/lv_draw_sw_grad.h"
 #include <stdlib.h>
 #include <string.h>
 
@@ -36,21 +38,6 @@ void pg_draw_init(void)
 /*=====================
  * Letters
  *====================*/
-static struct {
-    pg_letter_t letter[PG_LETTERS];
-    uint32_t count;
-    uint16_t color;
-    uint8_t opa, format;
-    lv_area_t clip;
-} text;
-
-void pg_flush_glyphs(void)
-{
-    const uint32_t count = text.count;
-    text.count = 0;
-    pg_letters(text.letter, count, text.color, text.opa, text.format, &text.clip);
-}
-
 /*Alpha values in 16 steps, two to a byte*/
 static void pack_a4(uint8_t * out, const uint8_t * in, int32_t w, int32_t h, uint32_t stride)
 {
@@ -116,7 +103,6 @@ static void letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * dsc, lv_draw_fil
                 border.opa = dsc->opa;
                 border.color = dsc->color;
                 border.width = 1;
-                pg_flush_glyphs();
                 lv_draw_sw_border(t, &border, dsc->bg_coords);
             }
 #endif
@@ -127,19 +113,11 @@ static void letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * dsc, lv_draw_fil
             uint16_t at = PG_NO_ENTRY;
             if(lv_area_intersect(&seen, dsc->letter_coords, &t->clip_area)) at = find_glyph(dsc, &format);
             if(at != PG_NO_ENTRY) {
-                const uint16_t color = pg_color(dsc->color);
-                const uint8_t opa = pg_opa(dsc->opa);
-                if(text.count == PG_LETTERS || (text.count && (text.color != color || text.opa != opa || text.format != format))) pg_flush_glyphs();
-                text.color = color;
-                text.opa = opa;
-                text.format = format;
-                text.clip = t->clip_area;
-                text.letter[text.count++] = (pg_letter_t) { (int16_t)dsc->letter_coords->x1, (int16_t)dsc->letter_coords->y1, at };
+                pg_letter(dsc->letter_coords->x1, dsc->letter_coords->y1, at, pg_color(dsc->color), pg_opa(dsc->opa), format, &t->clip_area);
             }
         }
         else if(bitmap || dsc->format == LV_FONT_GLYPH_FORMAT_IMAGE) {
             /*Rotated letters, and letters that are pictures*/
-            pg_flush_glyphs();
             slow_task();
             dsc->glyph_data = lv_font_get_glyph_bitmap(dsc->g, dsc->_draw_buf);
             lv_draw_image_dsc_t img;
@@ -154,7 +132,6 @@ static void letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * dsc, lv_draw_fil
         }
     }
     if(fill && fill_area) {
-        pg_flush_glyphs();
         draw_fill(t, fill, fill_area);
     }
 }
@@ -168,6 +145,7 @@ static void letter_cb(lv_draw_task_t * t, lv_draw_glyph_dsc_t * dsc, lv_draw_fil
  *alpha values with one row and column of middle. The straight parts are strips
  *of constant alpha.*/
 #define STRIPS 4
+#define SMALL  1024 /*pixels*/
 typedef struct {
     uint8_t len, alpha;
 } strip_t;
@@ -311,9 +289,161 @@ static bool shape(lv_draw_task_t * t, pg_render_cb_t render, const void * dsc, c
     return true;
 }
 
+/*How often has this been asked for in a row, each time not long after the last one?*/
+static uint32_t times_asked(uint64_t key)
+{
+    static struct { uint64_t key; uint32_t refresh_id, count; } last[32];
+    static uint32_t next;
+    for(uint32_t i = 0; i < 32; i++) {
+        if(last[i].key != key) continue;
+        last[i].count = pg.refresh_id - last[i].refresh_id < 20u ? last[i].count + 1u : 1u;
+        last[i].refresh_id = pg.refresh_id;
+        return last[i].count;
+    }
+    last[next].key = key;
+    last[next].refresh_id = pg.refresh_id;
+    last[next].count = 1;
+    next = (next + 1u) % 32u;
+    return 1;
+}
+
+/*A shape of one color that is kept as a whole: `size` alpha values, rendered as if its top
+ *left corner were at (0, 0). Up to 255 x 255 it is drawn like a letter.
+ *Returns false if there is no room for it.*/
+static bool whole_shape(lv_draw_task_t * t, pg_render_cb_t render, const void * dsc, uint64_t key, const lv_area_t * area, lv_color_t color, lv_opa_t opa)
+{
+    const int32_t w = lv_area_get_width(area), h = lv_area_get_height(area);
+    lv_area_t seen;
+    if(!lv_area_intersect(&seen, area, &t->clip_area)) return true;
+    uint16_t at = pg_vram_find(key);
+    if(at == PG_NO_ENTRY) {
+        const uint32_t size = (uint32_t)(w * h);
+        uint8_t * buf = malloc(size);
+        if(buf == NULL) return false;
+        const lv_area_t own = { 0, 0, w - 1, h - 1 };
+        pg_capture(t, render, dsc, &own, &own, buf);
+        at = pg_vram_add(key, size, NULL);
+        if(at != PG_NO_ENTRY) {
+            pg_vram_entry(at)->w = (uint8_t)w;
+            pg_vram_entry(at)->h = (uint8_t)h;
+            pg_vram_upload(pg_vram_offset(at), buf, size);
+        }
+        free(buf);
+        if(at == PG_NO_ENTRY) return false;
+    }
+    if(w <= 255 && h <= 255) pg_letter(area->x1, area->y1, at, pg_color(color), pg_opa(opa), GPU_IMAGE_A8, &t->clip_area);
+    else {
+        const gpu_image_t img = {
+            .w = (uint16_t)w, .h = (uint16_t)h, .src_w = (uint16_t)w, .src_h = (uint16_t)h, .offset = pg_vram_offset(at),
+            .format = GPU_IMAGE_A8, .opacity = pg_opa(opa), .color = pg_color(color),
+        };
+        pg_image(&img, area, &t->clip_area);
+    }
+    return true;
+}
+
 static int32_t real_radius(int32_t radius, const lv_area_t * a)
 {
     return LV_MIN(radius, LV_MIN(lv_area_get_width(a), lv_area_get_height(a)) >> 1);
+}
+
+void pg_render_corner(uint8_t * out, const lv_area_t * a, int32_t c, uint8_t full)
+{
+    lv_draw_sw_mask_radius_param_t param;
+    lv_draw_sw_mask_radius_init(&param, a, c, false);
+    void * masks[2] = { &param, NULL };
+    memset(out, full, (size_t)(c * c));
+    for(int32_t y = 0; y < c; y++, out += c) {
+        if(lv_draw_sw_mask_apply(masks, out, a->x1, a->y1 + y, c) == LV_DRAW_SW_MASK_RES_TRANSP) memset(out, 0, (size_t)c);
+    }
+    lv_draw_sw_mask_free_param(&param);
+}
+
+/*A gradient has the same color all along a row or a column. VRAM holds one line across it,
+ *which the GPU stretches, and two corners, which it mirrors for the other two:
+ *   colors and alpha values of the line, those of the first corner, those of the second
+ *Returns false if there is no room for it.*/
+static bool draw_gradient(lv_draw_task_t * t, const lv_draw_fill_dsc_t * dsc, const lv_area_t * coords)
+{
+    const int32_t w = lv_area_get_width(coords), h = lv_area_get_height(coords), c = real_radius(dsc->radius, coords);
+    const bool hor = dsc->grad.dir == LV_GRAD_DIR_HOR;
+    const uint32_t len = (uint32_t)(hor ? w : h), corner = (uint32_t)(c * c), size = 3u * len + (len & 1u) + 6u * (corner + (corner & 1u));
+    const uint8_t opa = pg_opa(dsc->opa);
+    if(size > pg.cache_size / 4u) return false;
+
+    struct {
+        int32_t type, len, c, opa;
+        lv_grad_dsc_t grad;
+    } id;
+    memset(&id, 0, sizeof(id));
+    id.type = hor ? 'H' : 'V';
+    id.len = (int32_t)len;
+    id.c = c;
+    id.opa = opa;
+    id.grad.stops_count = dsc->grad.stops_count;
+    bool transparent = false;
+    for(uint32_t i = 0; i < dsc->grad.stops_count; i++) {
+        id.grad.stops[i].color = dsc->grad.stops[i].color;
+        id.grad.stops[i].opa = dsc->grad.stops[i].opa;
+        id.grad.stops[i].frac = dsc->grad.stops[i].frac;
+        if(dsc->grad.stops[i].opa < LV_OPA_MAX) transparent = true;
+    }
+    const uint64_t key = pg_hash(PG_HASH_START, &id, sizeof(id));
+    uint16_t at = pg_vram_find(key);
+    if(at == PG_NO_ENTRY) {
+        lv_draw_sw_grad_calc_t * grad = lv_draw_sw_grad_get(&dsc->grad, w, h);
+        uint8_t * buf = calloc(1, size + corner);
+        if(grad && buf) at = pg_vram_add(key, size, NULL);
+        if(at != PG_NO_ENTRY) {
+            uint16_t * color = (uint16_t *)(void *)buf;
+            uint8_t * alpha = buf + 2u * len, * const mask = buf + size;
+            for(uint32_t i = 0; i < len; i++) {
+                color[i] = pg_color(grad->color_map[i]);
+                alpha[i] = grad->opa_map[i] >= LV_OPA_MAX ? 255 : grad->opa_map[i];
+            }
+            if(c > 0) pg_render_corner(mask, coords, c, opa);
+            for(uint32_t k = 0; k < 2 && c > 0; k++) {
+                uint16_t * out = (uint16_t *)(void *)(buf + 3u * len + (len & 1u) + k * 3u * (corner + (corner & 1u)));
+                uint8_t * out_alpha = (uint8_t *)(out + corner);
+                for(uint32_t i = 0; i < corner; i++) {
+                    /*Position in the line, and in the corner: the second one is turned over*/
+                    const uint32_t across = hor ? i % (uint32_t)c : i / (uint32_t)c, n = k ? len - (uint32_t)c + across : across;
+                    const uint32_t from = k == 0 ? i : hor ? i - across + (uint32_t)c - 1u - across : ((uint32_t)c - 1u - across) * (uint32_t)c + i % (uint32_t)c;
+                    out[i] = color[n];
+                    out_alpha[i] = alpha[n] == 255 ? mask[from] : LV_OPA_MIX2(mask[from], alpha[n]);
+                }
+            }
+            pg_vram_upload(pg_vram_offset(at), buf, size);
+        }
+        free(buf);
+        if(grad) lv_draw_sw_grad_cleanup(grad);
+        if(at == PG_NO_ENTRY) return false;
+    }
+
+    /*The straight parts: all rows between the corners, and what is left and right of them*/
+    const uint32_t offset = pg_vram_offset(at);
+    gpu_image_t img = {
+        .w = (uint16_t)w, .h = (uint16_t)h, .offset = offset, .src_w = (uint16_t)(hor ? w : 1), .src_h = (uint16_t)(hor ? 1 : h),
+        .format = transparent ? GPU_IMAGE_RGB565A8 : GPU_IMAGE_RGB565, .opacity = opa,
+    };
+    const lv_area_t parts[3] = {
+        { coords->x1 + c, coords->y1, coords->x2 - c, coords->y2 }, { coords->x1, coords->y1 + c, coords->x1 + c - 1, coords->y2 - c },
+        { coords->x2 - c + 1, coords->y1 + c, coords->x2, coords->y2 - c },
+    };
+    lv_area_t seen;
+    for(uint32_t i = 0; i < (c > 0 ? 3u : 1u); i++) {
+        if(lv_area_get_width(&parts[i]) > 0 && lv_area_get_height(&parts[i]) > 0 && lv_area_intersect(&seen, &parts[i], &t->clip_area)) pg_image(&img, coords, &seen);
+    }
+    if(c == 0) return true;
+    img = (gpu_image_t) { .w = (uint16_t)c, .h = (uint16_t)c, .src_w = (uint16_t)c, .src_h = (uint16_t)c, .format = GPU_IMAGE_RGB565A8, .opacity = GPU_OPAQUE };
+    for(uint32_t i = 0; i < 4; i++) {
+        const bool right = i & 1u, low = i & 2u;
+        const lv_area_t a = { right ? coords->x2 - c + 1 : coords->x1, low ? coords->y2 - c + 1 : coords->y1, right ? coords->x2 : coords->x1 + c - 1, low ? coords->y2 : coords->y1 + c - 1 };
+        img.offset = offset + 3u * len + (len & 1u) + ((hor ? right : low) ? 3u * (corner + (corner & 1u)) : 0u);
+        img.flags = hor ? (low ? GPU_IMAGE_VFLIP : 0) : (right ? GPU_IMAGE_HFLIP : 0);
+        pg_image(&img, &a, &t->clip_area);
+    }
+    return true;
 }
 
 static void draw_fill(lv_draw_task_t * t, lv_draw_fill_dsc_t * dsc, const lv_area_t * coords)
@@ -331,8 +461,15 @@ static void draw_fill(lv_draw_task_t * t, lv_draw_fill_dsc_t * dsc, const lv_are
         const int32_t id[] = { 'F', r, pg_opa(dsc->opa) };
         lv_draw_fill_dsc_t one = *dsc;
         one.radius = r;
+        const int32_t w = lv_area_get_width(coords), h = lv_area_get_height(coords);
+        if(w * h <= SMALL) {
+            /*Dots, knobs, scroll bars*/
+            const int32_t small[] = { 'f', r, pg_opa(dsc->opa), w, h };
+            if(whole_shape(t, render_fill, &one, pg_hash(PG_HASH_START, small, sizeof(small)), coords, dsc->color, LV_OPA_COVER)) return;
+        }
         if(shape(t, render_fill, &one, id, 3, r, 0, coords, dsc->color, LV_OPA_COVER)) return;
     }
+    else if((dsc->grad.dir == LV_GRAD_DIR_HOR || dsc->grad.dir == LV_GRAD_DIR_VER) && draw_gradient(t, dsc, coords)) return;
     slow_task();
     lv_draw_sw_fill(t, dsc, coords);
     pg_blend_flush();
@@ -381,6 +518,72 @@ static void draw_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * dsc
     pg_blend_flush();
 }
 
+static void render_line(lv_draw_task_t * t, const void * dsc, const lv_area_t * coords)
+{
+    LV_UNUSED(coords);
+    lv_draw_sw_line(t, dsc);
+}
+
+/*Charts and the like have many short lines, and draw them again and again*/
+static void draw_line(lv_draw_task_t * t, const lv_draw_line_dsc_t * dsc)
+{
+    const int32_t x1 = (int32_t)dsc->p1.x, y1 = (int32_t)dsc->p1.y, x2 = (int32_t)dsc->p2.x, y2 = (int32_t)dsc->p2.y;
+    const int32_t dx = x2 - x1, dy = y2 - y1, ext = dsc->width + 1, w = LV_ABS(dx) + 2 * ext + 1, h = LV_ABS(dy) + 2 * ext + 1;
+    /*Rounded ends lie on top of the line. Horizontal and vertical lines are rectangles.*/
+    const bool simple = !dsc->round_start && !dsc->round_end && dsc->dash_width == 0 && dx != 0 && dy != 0 &&
+                        dsc->p1.x == x1 && dsc->p1.y == y1 && dsc->p2.x == x2 && dsc->p2.y == y2;
+    if(simple && dsc->opa > LV_OPA_MIN && w <= 255 && h <= 255 && w * h <= 3 * SMALL) {
+        const int32_t id[] = { 'L', dx, dy, dsc->width, dsc->raw_end };
+        const lv_area_t area = { LV_MIN(x1, x2) - ext, LV_MIN(y1, y2) - ext, LV_MAX(x1, x2) + ext, LV_MAX(y1, y2) + ext };
+        lv_draw_line_dsc_t one = *dsc;
+        one.p1.x = x1 - area.x1;
+        one.p1.y = y1 - area.y1;
+        one.p2.x = x2 - area.x1;
+        one.p2.y = y2 - area.y1;
+        one.opa = LV_OPA_COVER;
+        if(whole_shape(t, render_line, &one, pg_hash(PG_HASH_START, id, sizeof(id)), &area, dsc->color, dsc->opa)) return;
+    }
+    slow_task();
+    lv_draw_sw_line(t, dsc);
+    pg_blend_flush();
+}
+
+static void render_arc(lv_draw_task_t * t, const void * dsc, const lv_area_t * coords)
+{
+    lv_draw_sw_arc(t, dsc, coords);
+}
+
+/*Arcs that move are different ones each time, and their pieces are less to send than the
+ *whole. The ring that they move on stays the same.*/
+static void draw_arc(lv_draw_task_t * t, const lv_draw_arc_dsc_t * dsc, const lv_area_t * coords)
+{
+    const int32_t r = dsc->radius;
+    if(dsc->img_src == NULL && dsc->opa > LV_OPA_MIN && r > 0 && (uint32_t)(4 * r * r) <= pg.cache_size / 5u) {
+        struct {
+            int32_t type, r, width, rounded;
+            lv_value_precise_t from, to;
+        } id;
+        memset(&id, 0, sizeof(id));
+        id.type = 'A';
+        id.r = r;
+        id.width = dsc->width;
+        id.rounded = dsc->rounded;
+        id.from = dsc->start_angle;
+        id.to = dsc->end_angle;
+        const uint64_t key = pg_hash(PG_HASH_START, &id, sizeof(id));
+        if(times_asked(key) > 4) {
+            const lv_area_t area = { dsc->center.x - r, dsc->center.y - r, dsc->center.x + r - 1, dsc->center.y + r - 1 };
+            lv_draw_arc_dsc_t one = *dsc;
+            one.center.x = one.center.y = r;
+            one.opa = LV_OPA_COVER;
+            if(whole_shape(t, render_arc, &one, key, &area, dsc->color, dsc->opa)) return;
+        }
+    }
+    slow_task();
+    lv_draw_sw_arc(t, dsc, coords);
+    pg_blend_flush();
+}
+
 /*=====================
  * Images
  *====================*/
@@ -389,8 +592,15 @@ static void draw_shadow(lv_draw_task_t * t, const lv_draw_box_shadow_dsc_t * dsc
  *every refresh compares them with checksums of what has been uploaded.*/
 typedef struct {
     uint32_t refresh_id; /*when it was compared last*/
+    bool opaque;         /*without alpha values, although the image has some*/
     uint32_t sum[];      /*one per row*/
 } known_t;
+
+/*Pixels in read-only memory never change*/
+static bool constant(const void * p)
+{
+    return pg.port.is_constant && pg.port.is_constant(p);
+}
 
 static uint32_t row_sum(const uint8_t * p, uint32_t n)
 {
@@ -421,77 +631,127 @@ static uint32_t rows_of(lv_color_format_t cf, uint8_t * format, bool * plain)
     return lv_color_format_has_alpha(cf) ? 3 : 2;
 }
 
-static void upload_rows(uint32_t at, const lv_draw_buf_t * src, uint32_t row_bytes, bool plain, uint8_t format, const uint8_t * changed)
+/*Rows of an image that lie together in VRAM: all of them, or a strip of a large image*/
+typedef struct {
+    const lv_draw_buf_t * src;
+    uint32_t from, rows;
+    uint32_t color_bytes, alpha_bytes; /*of a row in VRAM*/
+    bool plain;
+} strip_of_t;
+
+/*Has a row no transparent pixels?*/
+static bool opaque_row(const strip_of_t * s, uint32_t y)
 {
-    const uint32_t w = src->header.w, h = src->header.h, stride = src->header.stride;
-    const uint32_t color_bytes = format == GPU_IMAGE_A8 ? w : w * 2;
-    const uint8_t * data = src->data, * alpha = data + stride * h; /*of RGB565A8*/
+    const uint32_t w = s->src->header.w, stride = s->src->header.stride;
+    const uint8_t * p = s->src->data + y * stride;
+    uint32_t step;
+    switch(s->src->header.cf) {
+        case LV_COLOR_FORMAT_ARGB8888: p += 3; step = 4; break;
+        case LV_COLOR_FORMAT_AL88: p += 1; step = 2; break;
+        case LV_COLOR_FORMAT_RGB565A8: p = s->src->data + s->src->header.h * stride + y * (stride / 2u); step = 1; break;
+        default: return false;
+    }
+    for(uint32_t x = 0; x < w; x++, p += step) if(*p != 255) return false;
+    return true;
+}
+
+static void upload_rows(uint32_t at, const strip_of_t * s, const uint8_t * changed)
+{
+    const uint32_t stride = s->src->header.stride, end = s->from + s->rows;
+    const uint8_t * data = s->src->data, * alpha = data + stride * s->src->header.h; /*of RGB565A8*/
+    const uint32_t alphas = at + s->rows * s->color_bytes;
     uint8_t * line = NULL;
-    if(!plain && (line = malloc(row_bytes)) == NULL) return;
-    for(uint32_t y = 0; y < h; y++) {
-        if(changed && !changed[y]) continue;
-        if(plain) {
+    if(!s->plain && (line = malloc(s->src->header.w * 3u)) == NULL) return;
+    for(uint32_t y = s->from; y < end; y++) {
+        const uint32_t row = y - s->from;
+        if(changed && !changed[row]) continue;
+        if(s->plain) {
             /*Neighbouring rows without gaps in one go*/
             uint32_t n = 1;
-            while(stride == color_bytes && y + n < h && (!changed || changed[y + n])) n++;
-            pg_vram_upload(at + y * color_bytes, data + y * stride, n * color_bytes);
-            if(format == GPU_IMAGE_RGB565A8) {
-                for(uint32_t k = y; k < y + n; k++) pg_vram_upload(at + h * color_bytes + k * w, alpha + k * (stride / 2), w);
+            while(stride == s->color_bytes && y + n < end && (!changed || changed[row + n])) n++;
+            pg_vram_upload(at + row * s->color_bytes, data + y * stride, n * s->color_bytes);
+            for(uint32_t k = 0; k < n && s->alpha_bytes; k++) {
+                pg_vram_upload(alphas + (row + k) * s->alpha_bytes, alpha + (y + k) * (stride / 2), s->alpha_bytes);
             }
             y += n - 1;
         }
         else {
-            const bool transparent = format == GPU_IMAGE_RGB565A8;
-            pg_convert(src->header.cf, data + y * stride, (int32_t)w, (uint16_t *)(void *)line, transparent ? line + color_bytes : NULL);
-            pg_vram_upload(at + y * color_bytes, line, color_bytes);
-            if(transparent) pg_vram_upload(at + h * color_bytes + y * w, line + color_bytes, w);
+            uint8_t * line_alpha = s->alpha_bytes ? line + s->color_bytes : NULL;
+            pg_convert(s->src->header.cf, data + y * stride, s->src->header.w, (uint16_t *)(void *)line, line_alpha);
+            pg_vram_upload(at + row * s->color_bytes, line, s->color_bytes);
+            if(line_alpha) pg_vram_upload(alphas + row * s->alpha_bytes, line_alpha, s->alpha_bytes);
         }
     }
     free(line);
 }
 
-/*Bring the pixels to VRAM. `keep`: they may be needed again. Otherwise `layer` is their
- *key, or 0.*/
-static uint16_t find_image(const lv_draw_buf_t * src, uint32_t row_bytes, bool plain, uint8_t format, bool keep, uint64_t layer)
+/*Bring pixels to VRAM that are not needed again; or a layer, whose contents are known as `key`*/
+static uint16_t add_image(strip_of_t * s, uint64_t key)
 {
-    const uint32_t h = src->header.h;
-    if(row_bytes * h > pg.cache_size) return PG_NO_ENTRY;
-    if(!keep) {
-        const uint16_t at = pg_vram_add(layer, row_bytes * h, NULL);
-        if(at != PG_NO_ENTRY) upload_rows(pg_vram_offset(at), src, row_bytes, plain, format, NULL);
-        return at;
-    }
+    const uint32_t size = (s->color_bytes + s->alpha_bytes) * s->rows;
+    if(size > pg.cache_size) return PG_NO_ENTRY;
+    const uint16_t at = pg_vram_add(key, size, NULL);
+    if(at != PG_NO_ENTRY) upload_rows(pg_vram_offset(at), s, NULL);
+    return at;
+}
 
+/*Bring pixels to VRAM that may be needed again, as far as they have changed. `format` is set
+ *to that without alpha values if there is nothing transparent.*/
+static uint16_t find_image(strip_of_t * s, uint8_t * format)
+{
+    const lv_image_header_t * const header = &s->src->header;
     struct {
         const void * data;
-        uint32_t w, h, stride, cf;
+        uint32_t w, h, stride, cf, from, rows;
     } id;
     memset(&id, 0, sizeof(id));
-    id.data = src->data;
-    id.w = src->header.w;
-    id.h = h;
-    id.stride = src->header.stride;
-    id.cf = src->header.cf;
+    id.data = s->src->data;
+    id.w = header->w;
+    id.h = header->h;
+    id.stride = header->stride;
+    id.cf = header->cf;
+    id.from = s->from;
+    id.rows = s->rows;
     const uint64_t key = pg_hash(PG_HASH_START, &id, sizeof(id));
 
     uint16_t at = pg_vram_find(key);
     known_t * known = at == PG_NO_ENTRY ? NULL : pg_vram_entry(at)->note;
-    if(known && known->refresh_id == pg.refresh_id) return at;
+    if(known && known->opaque) *format = GPU_IMAGE_RGB565;
+    if(known && (known->refresh_id == pg.refresh_id || constant(s->src->data))) return at;
 
-    uint8_t * changed = known ? malloc(h) : NULL;
-    if(known == NULL) known = malloc(sizeof(known_t) + h * sizeof(uint32_t));
-    else if(changed == NULL) return PG_NO_ENTRY;
-    if(known == NULL) return PG_NO_ENTRY;
-    known->refresh_id = pg.refresh_id;
-    const uint32_t bytes = id.w * lv_color_format_get_size(src->header.cf == LV_COLOR_FORMAT_RGB565A8 ? LV_COLOR_FORMAT_RGB565 : src->header.cf);
-    for(uint32_t y = 0; y < h; y++) {
-        uint32_t sum = row_sum(src->data + y * id.stride, bytes);
-        if(src->header.cf == LV_COLOR_FORMAT_RGB565A8) sum ^= row_sum(src->data + h * id.stride + y * (id.stride / 2), id.w) * 31u;
-        if(changed) changed[y] = known->sum[y] != sum;
-        known->sum[y] = sum;
+    uint8_t * changed = malloc(s->rows + sizeof(uint32_t) * s->rows);
+    if(changed == NULL) return PG_NO_ENTRY;
+    uint32_t * sum = (uint32_t *)(void *)changed; /*and behind them:*/
+    uint8_t * const flag = changed + sizeof(uint32_t) * s->rows;
+    const uint32_t bytes = id.w * lv_color_format_get_size(header->cf == LV_COLOR_FORMAT_RGB565A8 ? LV_COLOR_FORMAT_RGB565 : header->cf);
+    bool any = false, opaque = s->alpha_bytes > 0;
+    for(uint32_t i = 0; i < s->rows; i++) {
+        const uint32_t y = s->from + i;
+        sum[i] = row_sum(s->src->data + y * id.stride, bytes);
+        if(header->cf == LV_COLOR_FORMAT_RGB565A8) sum[i] ^= row_sum(s->src->data + id.h * id.stride + y * (id.stride / 2), id.w) * 31u;
+        flag[i] = known == NULL || known->sum[i] != sum[i];
+        any |= flag[i];
+        if(flag[i] && opaque) opaque = opaque_row(s, y);
     }
-    if(at == PG_NO_ENTRY) at = pg_vram_add(key, row_bytes * h, known); /*which frees `known` if there is no room*/
-    if(at != PG_NO_ENTRY) upload_rows(pg_vram_offset(at), src, row_bytes, plain, format, changed);
+    if(known && any && known->opaque && !opaque) known = NULL; /*it needs alpha values now: start anew*/
+    if(known == NULL) {
+        known = malloc(sizeof(known_t) + s->rows * sizeof(uint32_t));
+        if(known == NULL) {
+            free(changed);
+            return PG_NO_ENTRY;
+        }
+        known->opaque = opaque;
+        if(opaque) s->alpha_bytes = 0;
+        at = pg_vram_add(key, (s->color_bytes + s->alpha_bytes) * s->rows, known); /*which frees `known` if there is no room*/
+        memset(flag, 1, s->rows);
+    }
+    if(at != PG_NO_ENTRY) {
+        known->refresh_id = pg.refresh_id;
+        memcpy(known->sum, sum, s->rows * sizeof(uint32_t));
+        *format = s->alpha_bytes == 0 || known->opaque ? (*format == GPU_IMAGE_RGB565A8 ? GPU_IMAGE_RGB565 : *format) : *format;
+        if(known->opaque) s->alpha_bytes = 0;
+        upload_rows(pg_vram_offset(at), s, flag);
+    }
     free(changed);
     return at;
 }
@@ -598,17 +858,42 @@ static void draw_from_vram(const lv_draw_image_dsc_t * dsc, uint16_t at, uint32_
     }
 }
 
-/*Returns false if the GPU cannot do it*/
+#define STRIP_SIZE 8192u /*bytes of VRAM, for larger images*/
+
+/*`keep`: the pixels may be needed again. Otherwise `layer` is what they are known as, or 0.
+ *Returns false if the GPU cannot do it.*/
 static bool draw_pixels(const lv_draw_image_dsc_t * dsc, const lv_draw_buf_t * src, const lv_area_t * coords, const lv_area_t * seen, bool keep, uint64_t layer)
 {
     uint8_t format;
-    bool plain;
-    const uint32_t row_px = rows_of(src->header.cf, &format, &plain);
-    if(row_px == 0 || src->header.w == 0 || src->header.h == 0) return false;
-    if(plain && format == GPU_IMAGE_RGB565A8 && src->header.stride % 2) return false;
-    const uint16_t at = find_image(src, row_px * src->header.w, plain, format, keep, layer);
-    if(at == PG_NO_ENTRY) return false;
-    draw_from_vram(dsc, at, src->header.w, src->header.h, format, coords, seen);
+    strip_of_t s = { .src = src };
+    const uint32_t bytes = rows_of(src->header.cf, &format, &s.plain), w = src->header.w, h = src->header.h;
+    if(bytes == 0 || w == 0 || h == 0) return false;
+    if(s.plain && format == GPU_IMAGE_RGB565A8 && src->header.stride % 2) return false;
+    s.color_bytes = format == GPU_IMAGE_A8 ? w : w * 2u;
+    s.alpha_bytes = format == GPU_IMAGE_RGB565A8 ? w : 0;
+    s.rows = h;
+    const bool as_it_is = dsc->rotation == 0 && dsc->scale_x == LV_SCALE_NONE && dsc->scale_y == LV_SCALE_NONE;
+    if(!keep || !as_it_is || bytes * w * h <= pg.cache_size / 3u) {
+        if(bytes * w * h > pg.cache_size) return false;
+        const uint16_t at = keep ? find_image(&s, &format) : add_image(&s, layer);
+        if(at == PG_NO_ENTRY) return false;
+        draw_from_vram(dsc, at, w, h, format, coords, seen);
+        return true;
+    }
+    /*Only those strips of a large image that can be seen*/
+    const uint32_t rows = LV_CLAMP(1u, STRIP_SIZE / (bytes * w), h);
+    for(uint32_t y = 0; y < h; y += rows) {
+        strip_of_t one = s;
+        one.from = y;
+        one.rows = LV_MIN(rows, h - y);
+        const lv_area_t place = { coords->x1, coords->y1 + (int32_t)y, coords->x1 + (int32_t)w - 1, coords->y1 + (int32_t)(y + one.rows) - 1 };
+        lv_area_t part;
+        if(!lv_area_intersect(&part, &place, seen)) continue;
+        uint8_t strip_format = format;
+        const uint16_t at = find_image(&one, &strip_format);
+        if(at == PG_NO_ENTRY) LV_LOG_WARN("PicoGPU: no memory for a part of an image");
+        else draw_from_vram(dsc, at, w, one.rows, strip_format, &place, &part);
+    }
     return true;
 }
 
@@ -683,10 +968,106 @@ static bool draw_two_colors(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc,
     return true;
 }
 
+/*Images with round corners, in another color, or with a color that is not there: LVGL
+ *renders them once, and then they are images like any others.
+ *Returns false if it cannot be done that way.*/
+static bool draw_changed_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, const lv_area_t * coords)
+{
+    if(lv_image_src_get_type(dsc->src) != LV_IMAGE_SRC_VARIABLE || dsc->tile || dsc->skew_x || dsc->skew_y || dsc->bitmap_mask_src ||
+       dsc->blend_mode != LV_BLEND_MODE_NORMAL || dsc->rotation || dsc->scale_x != LV_SCALE_NONE || dsc->scale_y != LV_SCALE_NONE) return false;
+    const lv_image_dsc_t * src = dsc->src;
+    const uint32_t w = dsc->header.w, h = dsc->header.h, size = w * h * 3u;
+    lv_area_t seen;
+    if(w == 0 || h == 0 || size > pg.cache_size) return false;
+    if(!lv_area_intersect(&seen, coords, &t->clip_area)) return true;
+
+    struct {
+        uint32_t type, w, h, cf, stride, recolor, opa;
+        int32_t radius;
+        const void * data;
+        lv_area_t area;
+        lv_image_colorkey_t colorkey;
+    } id;
+    memset(&id, 0, sizeof(id));
+    id.type = 'I';
+    id.w = w;
+    id.h = h;
+    id.cf = dsc->header.cf;
+    id.stride = dsc->header.stride;
+    id.recolor = lv_color_to_u32(dsc->recolor);
+    id.opa = dsc->recolor_opa;
+    id.radius = dsc->clip_radius;
+    id.data = src->data;
+    id.area = dsc->image_area;
+    lv_area_move(&id.area, -coords->x1, -coords->y1);
+    if(dsc->colorkey) id.colorkey = *dsc->colorkey;
+    const uint64_t key = pg_hash(PG_HASH_START, &id, sizeof(id));
+
+    uint16_t at = pg_vram_find(key);
+    /*If it has been made a moment ago and is gone already, there is not enough room for all
+     *that is needed, and it is faster to do without*/
+    if(at == PG_NO_ENTRY && times_asked(key) > 1) return false;
+    known_t * known = at == PG_NO_ENTRY ? NULL : pg_vram_entry(at)->note;
+    bool same = known && (known->refresh_id == pg.refresh_id || constant(src->data));
+    if(!same) {
+        const uint32_t sum = row_sum(src->data, src->data_size);
+        same = known && known->sum[0] == sum;
+        if(known == NULL) {
+            known = malloc(sizeof(known_t) + sizeof(uint32_t));
+            if(known == NULL) return false;
+            known->sum[0] = sum;
+            at = pg_vram_add(key, size, known);
+            if(at == PG_NO_ENTRY) return false;
+        }
+        known->sum[0] = sum;
+        known->refresh_id = pg.refresh_id;
+    }
+    const uint32_t offset = pg_vram_offset(at);
+    if(!same) {
+        /*A few rows at a time, on a layer of their own*/
+        const uint32_t rows = LV_CLAMP(1u, 8192u / (w * 4u), h);
+        lv_draw_buf_t * buf = lv_draw_buf_create(w, rows, LV_COLOR_FORMAT_ARGB8888, 0);
+        uint16_t * line = malloc(w * 3u);
+        if(buf == NULL || line == NULL) {
+            if(buf) lv_draw_buf_destroy(buf);
+            free(line);
+            known->refresh_id = 0;
+            known->sum[0]++; /*do not take what is there for the image*/
+            return false;
+        }
+        lv_draw_image_dsc_t one = *dsc;
+        one.opa = LV_OPA_COVER;
+        lv_layer_t layer = *t->target_layer;
+        layer.draw_buf = buf;
+        layer.color_format = LV_COLOR_FORMAT_ARGB8888;
+        lv_draw_task_t task = *t;
+        task.target_layer = &layer;
+        task.draw_dsc = &one;
+        slow_task();
+        for(uint32_t y = 0; y < h; y += rows) {
+            const uint32_t n = LV_MIN(rows, h - y);
+            layer.buf_area = (lv_area_t) { coords->x1, coords->y1 + (int32_t)y, coords->x1 + (int32_t)w - 1, coords->y1 + (int32_t)(y + n) - 1 };
+            task.clip_area = layer.buf_area;
+            lv_draw_buf_clear(buf, NULL);
+            lv_draw_sw_image(&task, &one, coords);
+            for(uint32_t k = 0; k < n; k++) {
+                pg_convert(LV_COLOR_FORMAT_ARGB8888, buf->data + k * buf->header.stride, (int32_t)w, line, (uint8_t *)(line + w));
+                pg_vram_upload(offset + (y + k) * w * 2u, (const uint8_t *)line, w * 2u);
+                pg_vram_upload(offset + w * h * 2u + (y + k) * w, (const uint8_t *)(line + w), w);
+            }
+        }
+        lv_draw_buf_destroy(buf);
+        free(line);
+    }
+    draw_from_vram(dsc, at, w, h, GPU_IMAGE_RGB565A8, coords, &seen);
+    return true;
+}
+
 static void draw_image(lv_draw_task_t * t, const lv_draw_image_dsc_t * dsc, const lv_area_t * coords)
 {
     if(dsc->opa <= LV_OPA_MIN) return;
     image_failed = special_image(dsc, (lv_color_format_t)dsc->header.cf);
+    if(image_failed && draw_changed_image(t, dsc, coords)) return;
     if(!image_failed && draw_two_colors(t, dsc, coords)) return;
     if(!image_failed) {
         if(dsc->tile) lv_draw_image_tiled_helper(t, dsc, coords, image_cb, NULL);
@@ -782,7 +1163,8 @@ static void event_cb(lv_event_t * e)
 
 void pg_execute(lv_draw_task_t * t)
 {
-    /*What is outside of the band is not drawn, so there is no need to compute it*/
+    /*What will not be drawn need not be computed*/
+    if(!pg_changes(&t->_real_area, &t->clip_area)) return;
     if(pg.mode == PG_DIRECT && !lv_area_intersect(&t->clip_area, &t->clip_area, &pg.band)) return;
     counted = false;
     pg.stats.tasks++;
@@ -800,7 +1182,6 @@ void pg_execute(lv_draw_task_t * t)
                 const lv_draw_label_dsc_t * dsc = t->draw_dsc;
                 if(dsc->opa <= LV_OPA_MIN) return;
                 lv_draw_label_iterate_characters(t, dsc, &t->area, letter_cb);
-                pg_flush_glyphs();
                 return;
             }
         case LV_DRAW_TASK_TYPE_IMAGE:
@@ -814,13 +1195,11 @@ void pg_execute(lv_draw_task_t * t)
             lv_draw_sw_letter(t, t->draw_dsc, &t->area);
             break;
         case LV_DRAW_TASK_TYPE_LINE:
-            slow_task();
-            lv_draw_line_iterate(t, t->draw_dsc, lv_draw_sw_line);
-            break;
+            lv_draw_line_iterate(t, t->draw_dsc, draw_line);
+            return;
         case LV_DRAW_TASK_TYPE_ARC:
-            slow_task();
-            lv_draw_sw_arc(t, t->draw_dsc, &t->area);
-            break;
+            draw_arc(t, t->draw_dsc, &t->area);
+            return;
         case LV_DRAW_TASK_TYPE_TRIANGLE:
             slow_task();
             lv_draw_sw_triangle(t, t->draw_dsc);
@@ -838,15 +1217,10 @@ static int32_t dispatch_cb(lv_draw_unit_t * unit, lv_layer_t * layer)
 {
     LV_UNUSED(unit);
     if(!is_ours(layer)) {
-        if(!pg_layer_is_ours(layer)) return LV_DRAW_UNIT_IDLE;
-        lv_picogpu_lock();
-        const int32_t n = pg_layer_dispatch(layer);
-        lv_picogpu_unlock();
-        return n;
+        return pg_layer_is_ours(layer) ? pg_layer_dispatch(layer) : LV_DRAW_UNIT_IDLE;
     }
     int32_t taken = 0;
     lv_draw_task_t * t;
-    lv_picogpu_lock();
     while((t = lv_draw_get_next_available_task(layer, NULL, UNIT_ID)) != NULL) {
         pg_list_begin(&layer->buf_area);
         t->state = LV_DRAW_TASK_STATE_IN_PROGRESS;
@@ -854,7 +1228,6 @@ static int32_t dispatch_cb(lv_draw_unit_t * unit, lv_layer_t * layer)
         t->state = LV_DRAW_TASK_STATE_FINISHED;
         taken++;
     }
-    lv_picogpu_unlock();
     if(taken == 0) return LV_DRAW_UNIT_IDLE;
     lv_draw_dispatch_request();
     return taken;

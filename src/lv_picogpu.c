@@ -22,7 +22,7 @@ static void check_cb(lv_timer_t * timer);
 static void check_gpu(void);
 
 /*How much LVGL gets at a time*/
-#define PATIENCE 16u /*refreshes until more is tried*/
+#define PATIENCE 8u /*refreshes until everything is tried again*/
 static struct {
     uint32_t size;      /*bytes, as if the pixels were in the host's memory*/
     uint32_t calm;      /*refreshes since the last change*/
@@ -122,6 +122,7 @@ lv_display_t * lv_picogpu_create(const lv_picogpu_port_t * port, const lv_picogp
     lv_display_set_buffers(pg.disp, no_pixels, NULL, pass.size, LV_DISPLAY_RENDER_MODE_PARTIAL);
     lv_display_set_flush_cb(pg.disp, flush_cb);
     lv_display_add_event_cb(pg.disp, refresh_cb, LV_EVENT_REFR_START, NULL);
+    lv_display_add_event_cb(pg.disp, refresh_cb, LV_EVENT_RENDER_START, NULL);
     lv_display_add_event_cb(pg.disp, refresh_cb, LV_EVENT_REFR_READY, NULL);
     lv_display_add_event_cb(pg.disp, delete_cb, LV_EVENT_DELETE, NULL);
     pg.check_timer = lv_timer_create(check_cb, CHECK_PERIOD, NULL);
@@ -157,6 +158,20 @@ static void redraw_all(void)
     lv_obj_invalidate(lv_display_get_layer_sys(pg.disp));
 }
 
+/*If the command is lost that selects the surface, the following ones draw on the screen. Next
+ *to LVGL's part of it nobody would ever paint over that.*/
+static void clear_border(void)
+{
+    gpu_profile_info_t screen;
+    if(!gpu_profile_info(pg.config.profile, &screen)) return;
+    const int32_t w = screen.width, h = screen.height, right = pg.ofs_x + pg.config.hor_res, low = pg.ofs_y + pg.config.ver_res;
+    gpu_set_render_target_screen();
+    if(pg.ofs_y > 0) gpu_rect_filled(0, 0, (int16_t)w, (int16_t)pg.ofs_y, 0);
+    if(low < h) gpu_rect_filled(0, (int16_t)low, (int16_t)w, (int16_t)(h - low), 0);
+    if(pg.ofs_x > 0) gpu_rect_filled(0, (int16_t)pg.ofs_y, (int16_t)pg.ofs_x, (int16_t)pg.config.ver_res, 0);
+    if(right < w) gpu_rect_filled((int16_t)right, (int16_t)pg.ofs_y, (int16_t)(w - right), (int16_t)pg.config.ver_res, 0);
+}
+
 /*Transfers can be damaged on the way, and the GPU can lose its power or be reset
  *without the host noticing. Not after every refresh, because a query waits until
  *the GPU has drawn everything.*/
@@ -179,6 +194,7 @@ static void check_gpu(void)
         pg.stats.lost_transfers += errors - pg.errors_seen;
         pg.errors_seen = errors;
         if(pg.port.link_trouble) pg.port.link_trouble(false);
+        clear_border();
         redraw_all();
         return;
     }
@@ -242,13 +258,87 @@ static void draw_rest(void)
         lv_display_refr_timer(timer);
     }
     pass.drawing_rest = false;
-    /*It was too soon if the last change was an attempt with more*/
+    /*It was too soon if the last change was such an attempt*/
     pass.patience = pass.calm == 0 ? LV_MIN(pass.patience * 2u, 256u) : PATIENCE;
     pass.calm = 0;
 }
 
+/*---------------------------------------------------
+ * Several areas in one pass
+ *--------------------------------------------------*/
+
+/*What a pass takes, in tenths of a millisecond on an ESP32-S3*/
+#define PASS    50u /*itself*/
+#define REACHED 3u  /*each widget that LVGL looks at*/
+#define DRAWN   15u /*and each one that it draws*/
+
+typedef struct {
+    const lv_area_t * area;
+    uint32_t count;
+    lv_area_t around;
+    uint32_t apart, together; /*the work*/
+} work_t;
+
+/*`in`: the areas that the widget is in, one bit each*/
+static void count_children(const lv_obj_t * obj, uint32_t in, work_t * w)
+{
+    const uint32_t n = lv_obj_get_child_count(obj);
+    for(uint32_t i = 0; i < n; i++) {
+        const lv_obj_t * child = obj->spec_attr->children[i];
+        if(lv_obj_has_flag(child, LV_OBJ_FLAG_HIDDEN)) continue;
+        lv_area_t a = child->coords;
+        const int32_t ext = child->spec_attr ? child->spec_attr->ext_draw_size : 0;
+        if(ext) lv_area_increase(&a, ext, ext);
+        w->together += REACHED;
+        uint32_t child_in = 0;
+        for(uint32_t k = 0; k < w->count; k++) {
+            if(!(in >> k & 1u)) continue;
+            w->apart += REACHED;
+            if(!lv_area_is_on(&a, &w->area[k])) continue;
+            w->apart += DRAWN;
+            child_in |= 1u << k;
+        }
+        if(!lv_area_is_on(&a, &w->around)) continue;
+        w->together += DRAWN;
+        count_children(child, child_in, w);
+    }
+}
+
+/*LVGL goes through its widgets once for each area that has changed. If they are many, it is
+ *less work to do this once for the whole area around them.*/
+static void join_areas(void)
+{
+    lv_display_t * const d = pg.disp;
+    pg.dirty_count = 0;
+    if(pass.drawing_rest || pass.size < screen_size()) return; /*there was too little memory a moment ago*/
+    uint32_t first = 0;
+    for(uint32_t i = d->inv_p; i-- > 0;) {
+        if(d->inv_area_joined[i]) continue;
+        pg.dirty[pg.dirty_count++] = d->inv_areas[i];
+        first = i;
+    }
+    work_t w = { .area = pg.dirty, .count = pg.dirty_count, .around = d->inv_areas[first], .apart = PASS * pg.dirty_count, .together = PASS };
+    if(w.count > 1) {
+        for(uint32_t i = 0; i < w.count; i++) lv_area_join(&w.around, &w.around, &pg.dirty[i]);
+        const lv_obj_t * const layers[] = { d->bottom_layer, d->prev_scr, d->act_scr, d->top_layer, d->sys_layer };
+        for(uint32_t i = 0; i < sizeof(layers) / sizeof(layers[0]); i++) {
+            if(layers[i]) count_children(layers[i], w.count < 32 ? (1u << w.count) - 1u : 0xFFFFFFFFu, &w);
+        }
+    }
+    if(w.count < 2 || w.together >= w.apart) {
+        pg.dirty_count = 0;
+        return;
+    }
+    for(uint32_t i = 0; i < d->inv_p; i++) d->inv_area_joined[i] = i != first;
+    d->inv_areas[first] = w.around;
+}
+
 static void refresh_cb(lv_event_t * e)
 {
+    if(lv_event_get_code(e) == LV_EVENT_RENDER_START) {
+        join_areas();
+        return;
+    }
     if(pass.drawing_rest) return;
     if(lv_event_get_code(e) == LV_EVENT_REFR_START) {
         pg.stats.refreshes++;
@@ -256,7 +346,7 @@ static void refresh_cb(lv_event_t * e)
         pg.recent_pass = pg.first_pass;
         pg.first_pass = (uint16_t)(pg.pass + 1);
         if(pass.size < screen_size() && ++pass.calm >= pass.patience) {
-            set_pass_size(pass.size * 2u);
+            set_pass_size(screen_size());
             pass.calm = 0;
         }
         return;

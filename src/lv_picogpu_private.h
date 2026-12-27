@@ -34,7 +34,9 @@ typedef struct {
     pg_mode_t mode;
     lv_area_t area;             /**< the part of the screen that LVGL draws in this pass */
     lv_area_t band;             /**< the part of it that is the GPU's target now */
-    lv_area_t rest[8];          /**< what LVGL has to draw again */
+    lv_area_t dirty[LV_INV_BUF_SIZE]; /**< what really changes in `area`, if LVGL draws several areas as one */
+    uint32_t dirty_count;       /**< 0: all of it */
+    lv_area_t rest[LV_INV_BUF_SIZE]; /**< what LVGL has to draw again */
     uint32_t rest_count;
 
     uint16_t pass;              /**< number of this pass... */
@@ -59,11 +61,12 @@ static inline uint8_t pg_mix(uint8_t a, uint8_t opa) { return opa == 255 ? a : a
  *====================*/
 void pg_draw_init(void);
 
-/** Add collected letters to the list now, before something else is drawn over them */
-void pg_flush_glyphs(void);
-
 /** Draw a task. Its layer is the screen, or one that looks like it. */
 void pg_execute(lv_draw_task_t * t);
+
+/** Alpha values of the top left corner of a rounded rectangle at `a`: `c` x `c` of them.
+ * That of the inside is `full`. */
+void pg_render_corner(uint8_t * out, const lv_area_t * a, int32_t c, uint8_t full);
 
 /** Let LVGL's renderer, or whoever else there is, apply for a task */
 void pg_ask_other_units(lv_draw_task_t * t);
@@ -98,6 +101,10 @@ void pg_list_end(void);
 /** Forget everything, for example because the GPU was reset */
 void pg_list_drop(void);
 
+/** Limit `clip` to where something changes
+ * @return false if nothing does */
+bool pg_changes(const lv_area_t * area, lv_area_t * clip);
+
 /** Memory is full. Draws the first band with what there is, and goes on in PG_DIRECT mode. */
 void pg_list_spill(void);
 
@@ -107,13 +114,15 @@ void pg_rect(const lv_area_t * area, const lv_area_t * clip, uint16_t color, uin
 /** Draw from VRAM. `img` is complete except for x and y, which `area` gives. */
 void pg_image(const gpu_image_t * img, const lv_area_t * area, const lv_area_t * clip);
 
-/** Letters: `entry` is where they are in VRAM */
+/** A letter, or any other small shape in one color whose alpha values are in VRAM. They are
+ * collected until something else is drawn or pg_flush_letters() is called. */
 typedef struct {
     int16_t x, y;
     uint16_t entry;
 } pg_letter_t;
 #define PG_LETTERS 24
-void pg_letters(const pg_letter_t * letters, uint32_t count, uint16_t color, uint8_t opa, uint8_t format, const lv_area_t * clip);
+void pg_letter(int32_t x, int32_t y, uint16_t entry, uint16_t color, uint8_t opa, uint8_t format, const lv_area_t * clip);
+void pg_flush_letters(void);
 
 /** Pieces of rows: `len` alpha values each, `at` bytes behind the start of `entry` */
 typedef struct {

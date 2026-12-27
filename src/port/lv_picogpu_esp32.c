@@ -157,6 +157,13 @@ static void unlock(void)
     xSemaphoreGiveRecursive(mutex);
 }
 
+/*The part of the flash where the program keeps its constants, among them most images*/
+extern int _rodata_start, _rodata_end;
+static bool is_constant(const void * data)
+{
+    return data >= (const void *)&_rodata_start && data < (const void *)&_rodata_end;
+}
+
 /*=====================
  * Start
  *====================*/
@@ -229,6 +236,7 @@ const lv_picogpu_port_t * lv_picogpu_esp32_init(const lv_picogpu_esp32_config_t 
     static const uint32_t clocks[] = { 80000000, 40000000, 26666666, 20000000, 16000000, 13333333, 10000000, 8000000, 5000000, 2000000 };
     static const lv_picogpu_port_t port = {
         .buffer = buffers[0], .buffer_size = GPU_BATCH_MAX, .send = send, .lock = lock, .unlock = unlock, .link_trouble = link_trouble,
+        .is_constant = is_constant,
     };
     cfg = *config;
     mutex = xSemaphoreCreateRecursiveMutex();

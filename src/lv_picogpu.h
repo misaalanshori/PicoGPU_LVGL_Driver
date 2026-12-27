@@ -23,6 +23,8 @@ typedef struct {
     void (*unlock)(void);
     void (*link_trouble)(bool restarted); /**< Transfers arrived damaged, or the GPU has started anew
                               * and knows nothing of a fast clock. NULL if there is nothing to do. */
+    bool (*is_constant)(const void * data); /**< Is this read-only memory? Images there are not
+                              * compared with what the GPU has. NULL: treat all alike */
 } lv_picogpu_port_t;
 
 typedef struct {

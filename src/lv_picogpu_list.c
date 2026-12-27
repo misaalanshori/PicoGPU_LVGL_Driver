@@ -7,6 +7,9 @@
  * That takes far longer than the drawing. So LVGL draws everything in one pass; the
  * commands are kept here, and then played for one band after the other.
  *
+ * Often several small places change at once. LVGL draws the whole area around them in one
+ * pass if that is less work, and only the bands of these places are played.
+ *
  * If there is no room for all commands or for what they need in VRAM, the first band
  * is drawn with those that there are, and the rest of the pass goes directly to the GPU,
  * as far as it lies in that band. LVGL then has to draw the other bands again, in
@@ -77,6 +80,7 @@ static struct {
     lv_area_t band;
 } level[LEVELS];
 static uint32_t top, levels, level_size;
+static letters_t text;       /*waiting for more of the same color, see pg_letter()*/
 static const lv_area_t nowhere = { INT16_MAX, INT16_MAX, INT16_MIN, INT16_MIN };
 
 /*=====================
@@ -315,11 +319,12 @@ static void divide(uint32_t depth)
     level_size = pg.surface_size / levels & ~3u;
 }
 
-static void begin_band(int32_t y1)
+/*The first rows of `a`*/
+static void begin_band(const lv_area_t * a)
 {
-    const int32_t rows = LV_MAX(1, (int32_t)(level_size / ((uint32_t)lv_area_get_width(&pg.area) * 2u)));
+    const int32_t rows = LV_MAX(1, (int32_t)(level_size / ((uint32_t)lv_area_get_width(a) * 2u)));
     level[0].offset = pg.surface;
-    level[0].band = (lv_area_t) { pg.area.x1, y1, pg.area.x2, LV_MIN(y1 + rows - 1, pg.area.y2) };
+    level[0].band = (lv_area_t) { a->x1, a->y1, a->x2, LV_MIN(a->y1 + rows - 1, a->y2) };
     use_level(0);
     target(pg.surface, &pg.band);
     pg.stats.areas++;
@@ -335,7 +340,9 @@ static void end_band(void)
         .src_w = w, .src_h = h, .format = GPU_IMAGE_RGB565, .flags = pg.config.allow_tearing ? 0 : GPU_IMAGE_NO_TEAR, .opacity = GPU_OPAQUE,
     };
     gpu_draw_image(&img);
-    gpu_batch_flush(); /*let the GPU start*/
+    /*Let the GPU start. It accepts the next transfer while it has some 4 KB to do, so several
+     *of medium size keep it busy without the host having to wait.*/
+    if(gpu_batch_used() > 1024u) gpu_batch_flush();
 }
 
 static void play_all(void)
@@ -351,6 +358,33 @@ static void play_all(void)
             at = end;
         }
     }
+}
+
+/*Each place in `area` that changes*/
+static bool next_place(uint32_t * i, lv_area_t * a)
+{
+    if(pg.dirty_count == 0) {
+        *a = pg.area;
+        return (*i)++ == 0;
+    }
+    while(*i < pg.dirty_count) if(lv_area_intersect(a, &pg.dirty[(*i)++], &pg.area)) return true;
+    return false;
+}
+
+bool pg_changes(const lv_area_t * area, lv_area_t * clip)
+{
+    lv_area_t all, a, sum;
+    if(!lv_area_intersect(&all, area, clip)) return false;
+    if(pg.dirty_count == 0) return true;
+    bool any = false;
+    for(uint32_t i = 0; i < pg.dirty_count; i++) {
+        if(!lv_area_intersect(&a, &pg.dirty[i], &all)) continue;
+        if(any) lv_area_join(&sum, &sum, &a);
+        else sum = a;
+        any = true;
+    }
+    if(any) *clip = sum;
+    return any;
 }
 
 void pg_list_begin(const lv_area_t * area)
@@ -370,23 +404,28 @@ void pg_list_begin(const lv_area_t * area)
 void pg_list_end(void)
 {
     if(pg.mode == PG_IDLE) return;
+    pg_flush_letters();
+    lv_area_t a;
     if(pg.mode == PG_RECORD) {
         divide(list.most);
-        for(int32_t y = pg.area.y1; y <= pg.area.y2; y = pg.band.y2 + 1) {
-            begin_band(y);
-            play_all();
-            end_band();
+        for(uint32_t i = 0; next_place(&i, &a);) {
+            for(; a.y1 <= a.y2; a.y1 = pg.band.y2 + 1) {
+                begin_band(&a);
+                play_all();
+                end_band();
+            }
         }
     }
     else {
         end_band();
-        if(pg.band.y2 < pg.area.y2) {
-            const lv_area_t rest = { pg.area.x1, pg.band.y2 + 1, pg.area.x2, pg.area.y2 };
-            lv_area_t * last = &pg.rest[sizeof(pg.rest) / sizeof(pg.rest[0]) - 1];
-            if(pg.rest_count <= (uint32_t)(last - pg.rest)) pg.rest[pg.rest_count++] = rest;
-            else lv_area_join(last, last, &rest);
+        for(uint32_t i = 0; next_place(&i, &a);) {
+            if(i == 1) a.y1 = pg.band.y2 + 1; /*this one has been begun*/
+            if(a.y1 > a.y2) continue;
+            if(pg.rest_count < LV_INV_BUF_SIZE) pg.rest[pg.rest_count++] = a;
+            else lv_area_join(&pg.rest[LV_INV_BUF_SIZE - 1], &pg.rest[LV_INV_BUF_SIZE - 1], &a);
         }
     }
+    gpu_batch_flush(); /*let the GPU work while LVGL goes on*/
     pg_list_drop();
 }
 
@@ -394,14 +433,20 @@ void pg_list_drop(void)
 {
     pg.mode = PG_IDLE;
     list.used = 0;
+    text.count = 0;
 }
 
 void pg_list_spill(void)
 {
     if(pg.mode != PG_RECORD) return;
     divide(LV_MAX(list.most, list.most_before));
-    begin_band(pg.area.y1);
+    lv_area_t a = pg.area;
+    uint32_t i = 0;
+    next_place(&i, &a);
+    lv_picogpu_lock();
+    begin_band(&a);
     play_all();
+    lv_picogpu_unlock();
     list.used = 0;
     pg.mode = PG_DIRECT;
     pg.stats.spills++;
@@ -410,7 +455,9 @@ void pg_list_spill(void)
 /*=====================
  * Into the list
  *====================*/
-static void put(head_t * h, uint32_t size)
+static void put_text(void);
+
+static void add(head_t * h, uint32_t size)
 {
     const uint32_t words = (size + 3u) / 4u;
     if(pg.mode == PG_RECORD && list.used + words > list.size) {
@@ -429,7 +476,17 @@ static void put(head_t * h, uint32_t size)
         list.used += words;
         if(list.used * 4u > pg.stats.list_bytes) pg.stats.list_bytes = list.used * 4u;
     }
-    else if(pg.mode == PG_DIRECT) play(h);
+    else if(pg.mode == PG_DIRECT) {
+        lv_picogpu_lock();
+        play(h);
+        lv_picogpu_unlock();
+    }
+}
+
+static void put(head_t * h, uint32_t size)
+{
+    put_text(); /*it is below*/
+    add(h, size);
 }
 
 void pg_rect(const lv_area_t * area, const lv_area_t * clip, uint16_t color, uint8_t opa)
@@ -460,28 +517,50 @@ void pg_image(const gpu_image_t * img, const lv_area_t * area, const lv_area_t *
     put(&m.h, img->transform ? sizeof(m) : offsetof(image_t, transform));
 }
 
-void pg_letters(const pg_letter_t * letters, uint32_t count, uint16_t color, uint8_t opa, uint8_t format, const lv_area_t * clip)
+static void put_text(void)
 {
-    lv_area_t c;
-    if(count == 0 || !lv_area_intersect(&c, clip, &pg.area)) return;
-    letters_t m = {
-        .h = { .type = LETTERS, .color = color, .opa = opa, .format = format, .x1 = (int16_t)c.x1, .x2 = (int16_t)c.x2 },
-        .clip_y1 = (int16_t)c.y1, .clip_y2 = (int16_t)c.y2, .count = (uint16_t)count,
-    };
-    int32_t y1 = INT16_MAX, y2 = INT16_MIN;
-    for(uint32_t i = 0; i < count; i++) {
-        const pg_letter_t * l = &letters[i];
-        const pg_entry_t * e = pg_vram_entry(l->entry);
-        const int32_t right = l->x + e->w - 1, bottom = l->y + e->h - 1;
-        y1 = LV_MIN(y1, l->y);
-        y2 = LV_MAX(y2, bottom);
-        /*What is beyond the surface is cut off by itself*/
-        if((l->x < c.x1 && c.x1 > pg.area.x1) || (right > c.x2 && c.x2 < pg.area.x2) || (l->y < c.y1 && c.y1 > pg.area.y1) || (bottom > c.y2 && c.y2 < pg.area.y2)) m.cut = 1;
+    if(text.count == 0) return;
+    const uint32_t size = offsetof(letters_t, letter) + text.count * sizeof(pg_letter_t);
+    text.count = 0;
+    letters_t m;
+    memcpy(&m, &text, size);
+    m.count = (uint16_t)((size - offsetof(letters_t, letter)) / sizeof(pg_letter_t));
+    add(&m.h, size);
+}
+
+void pg_flush_letters(void)
+{
+    put_text();
+}
+
+void pg_letter(int32_t x, int32_t y, uint16_t entry, uint16_t color, uint8_t opa, uint8_t format, const lv_area_t * clip)
+{
+    const pg_entry_t * e = pg_vram_entry(entry);
+    const lv_area_t box = { x, y, x + e->w - 1, y + e->h - 1 };
+    lv_area_t whole, seen;
+    if(opa <= LV_OPA_MIN || !lv_area_intersect(&whole, &box, &pg.area) || !lv_area_intersect(&seen, &whole, clip)) return;
+    const bool cut = !lv_area_is_equal(&seen, &whole); /*what is beyond the surface is cut off by itself*/
+    lv_area_t old = { text.h.x1, text.clip_y1, text.h.x2, text.clip_y2 };
+    if(text.count > 0) {
+        const bool same = text.count < PG_LETTERS && text.h.color == color && text.h.opa == opa && text.h.format == format &&
+                          (cut ? text.cut && lv_area_is_equal(&old, clip) : !text.cut || lv_area_is_in(&whole, &old, 0));
+        if(!same) put_text();
     }
-    m.h.y1 = (int16_t)LV_MAX(y1, c.y1);
-    m.h.y2 = (int16_t)LV_MIN(y2, c.y2);
-    memcpy(m.letter, letters, count * sizeof(pg_letter_t));
-    put(&m.h, offsetof(letters_t, letter) + count * sizeof(pg_letter_t));
+    if(text.count == 0) {
+        text.h = (head_t) {
+            .type = LETTERS, .color = color, .opa = opa, .format = format, .y1 = (int16_t)seen.y1, .y2 = (int16_t)seen.y2,
+        };
+        text.cut = cut;
+        lv_area_t c = pg.area;
+        if(cut) c = *clip;
+        text.h.x1 = (int16_t)c.x1;
+        text.h.x2 = (int16_t)c.x2;
+        text.clip_y1 = (int16_t)c.y1;
+        text.clip_y2 = (int16_t)c.y2;
+    }
+    text.h.y1 = LV_MIN(text.h.y1, (int16_t)seen.y1);
+    text.h.y2 = LV_MAX(text.h.y2, (int16_t)seen.y2);
+    text.letter[text.count++] = (pg_letter_t) { (int16_t)x, (int16_t)y, entry };
 }
 
 void pg_pieces(const pg_piece_t * pieces, uint32_t count, uint16_t entry, uint16_t color, uint8_t opa)
@@ -525,15 +604,7 @@ static uint16_t find_corner(const lv_area_t * a, int32_t c)
     const uint32_t size = (uint32_t)(c * c);
     uint8_t * alpha = malloc(size);
     if(alpha == NULL) return PG_NO_ENTRY;
-    lv_draw_sw_mask_radius_param_t param;
-    lv_draw_sw_mask_radius_init(&param, a, c, false);
-    void * masks[2] = { &param, NULL };
-    memset(alpha, 255, size);
-    for(int32_t y = 0; y < c; y++) {
-        uint8_t * row = alpha + y * c;
-        if(lv_draw_sw_mask_apply(masks, row, a->x1, a->y1 + y, c) == LV_DRAW_SW_MASK_RES_TRANSP) memset(row, 0, (size_t)c);
-    }
-    lv_draw_sw_mask_free_param(&param);
+    pg_render_corner(alpha, a, c, 255);
     at = pg_vram_add(key, size * 3u, NULL);
     if(at != PG_NO_ENTRY) pg_vram_upload(pg_vram_offset(at) + size * 2u, alpha, size);
     free(alpha);

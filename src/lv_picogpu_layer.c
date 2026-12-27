@@ -297,6 +297,11 @@ int32_t pg_layer_dispatch(lv_layer_t * layer)
     if(task == NULL || layer->draw_task_head == NULL || !is_next(layer->parent, task)) return LV_DRAW_UNIT_IDLE;
 
     pg_list_begin(&pg.disp->layer_head->buf_area);
+    if(!pg_changes(&task->_real_area, &task->clip_area)) {
+        finish(layer);
+        lv_draw_dispatch_request();
+        return 1;
+    }
     const uint32_t depth = depth_of(task);
     if(depth > 0 && pg_can_push(depth)) {
         draw_on_gpu(task);
