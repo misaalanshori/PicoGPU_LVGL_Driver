@@ -183,8 +183,15 @@ static void pixels(const lv_area_t * a, const lv_draw_sw_blend_dsc_t * dsc, cons
 {
     static uint16_t color[4096 / 3]; /*one row, or several short ones*/
     static uint8_t alpha[4096 / 3];
-    const int32_t width = lv_area_get_width(a);
-    if(width > (int32_t)(sizeof(alpha))) return;
+    const int32_t total_w = lv_area_get_width(a);
+    if(total_w > (int32_t)(sizeof(alpha))) {
+        for(int32_t x = a->x1; x <= a->x2; x += (int32_t)sizeof(alpha)) {
+            const lv_area_t sub = { x, a->y1, LV_MIN(x + (int32_t)sizeof(alpha) - 1, a->x2), a->y2 };
+            pixels(&sub, dsc, mask ? mask + (x - a->x1) : NULL, mask_stride);
+        }
+        return;
+    }
+    const int32_t width = total_w;
     const uint32_t src_px = lv_color_format_get_bpp(dsc->src_color_format) / 8u;
     const uint8_t * src = (const uint8_t *)dsc->src_buf + (a->y1 - dsc->src_area->y1) * (int32_t)dsc->src_stride +
                           (a->x1 - dsc->src_area->x1) * (int32_t)src_px;
