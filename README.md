@@ -64,12 +64,12 @@ has the others:
 
 | Profile | Screen | Colors | VRAM |
 |---|---|---|---|
-| `GPU_PROFILE_480x270_16BPP` | 480x270, in a 1920x1080 signal at 30 Hz | 65,536 | 160 KB |
-| `GPU_PROFILE_400x300_16BPP` | 400x300 | 65,536 | 190 KB |
-| `GPU_PROFILE_640x480_SINGLE` | 640x480 | 256 | 128 KB |
-| `GPU_PROFILE_640x360_SINGLE` | 640x360, in a 1280x720 signal | 256 | 205 KB |
-| `GPU_PROFILE_800x600_4BPP` | 800x600 | 16 | 180 KB |
-| `GPU_PROFILE_1280x720_2BPP` | 1280x720 | 4 | 190 KB |
+| `GPU_PROFILE_480x270_16BPP` | 480x270, in a 1920x1080 signal at 30 Hz | 65,536 | 171 KB |
+| `GPU_PROFILE_400x300_16BPP` | 400x300 | 65,536 | 201 KB |
+| `GPU_PROFILE_640x480_SINGLE` | 640x480 | 256 | 139 KB |
+| `GPU_PROFILE_640x360_SINGLE` | 640x360, in a 1280x720 signal | 256 | 216 KB |
+| `GPU_PROFILE_800x600_4BPP` | 800x600 | 16 | 191 KB |
+| `GPU_PROFILE_1280x720_2BPP` | 1280x720 | 4 | 201 KB |
 
 All but the two with 640 columns need firmware 1.4.0 or newer.
 
