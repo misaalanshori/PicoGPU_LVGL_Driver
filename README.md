@@ -51,7 +51,7 @@ helps with what the GPU cannot do.
 `LV_PICOGPU_ESP32_CONFIG_DEFAULT()` is the wiring of `PicoGPU_Demo`; its
 [pin table](https://github.com/misaalanshori/PicoGPU#pin-assignment) has the GPU's side.
 At the start the driver measures the wires and takes the fastest SPI clock without
-errors, up to 40 MHz.
+errors, up to 80 MHz (40 with firmware older than 1.5.0).
 
 For sound or uploads next to LVGL, call the PicoGPU functions (`gpu_*`) between
 `lv_picogpu_lock()` and `lv_picogpu_unlock()`. `reserve` in the configuration keeps a part

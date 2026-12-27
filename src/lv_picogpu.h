@@ -21,6 +21,8 @@ typedef struct {
     gpu_batch_send_t send;   /**< Sends them, see gpu_batch_begin(); NULL: with gpu_hal_* */
     void (*lock)(void);      /**< Only one task may use the SDK at a time; NULL if there is one */
     void (*unlock)(void);
+    void (*link_trouble)(bool restarted); /**< Transfers arrived damaged, or the GPU has started anew
+                              * and knows nothing of a fast clock. NULL if there is nothing to do. */
 } lv_picogpu_port_t;
 
 typedef struct {

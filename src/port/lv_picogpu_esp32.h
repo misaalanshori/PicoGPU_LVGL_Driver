@@ -14,15 +14,15 @@ extern "C" {
 
 typedef struct {
     int8_t mosi, sck, miso, cs, dc, busy, te, reset;
-    uint32_t write_hz;  /**< Highest SPI clock to try: up to 40 MHz. The init function measures
+    uint32_t write_hz;  /**< Highest SPI clock to try: up to 80 MHz. The init function measures
                          * the wiring and takes the fastest one without errors. */
     uint32_t read_hz;   /**< Clock for the few bytes that come back */
 } lv_picogpu_esp32_config_t;
 
-/** The wiring of PicoGPU_Demo. These are SPI2's direct pins, needed for 40 MHz. */
+/** The wiring of PicoGPU_Demo. These are SPI2's direct pins, needed for 40 MHz and more. */
 #define LV_PICOGPU_ESP32_CONFIG_DEFAULT() { \
         .mosi = 11, .sck = 12, .miso = 13, .cs = 10, .dc = 9, .busy = 8, .te = 3, .reset = 4, \
-        .write_hz = 40000000, .read_hz = 8000000, \
+        .write_hz = 80000000, .read_hz = 8000000, \
     }
 
 /** Reset the GPU, wait for it and measure the wiring.

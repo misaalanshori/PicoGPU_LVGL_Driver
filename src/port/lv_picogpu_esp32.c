@@ -181,14 +181,38 @@ static void set_write_clock(uint32_t hz)
     clock_hz = hz;
 }
 
+/*The GPU has to know when clocks come fast, and learns it at one that always works*/
+#define KNOWN_CLOCK 40000000u /*what it expects otherwise*/
+static bool announce(uint32_t hz)
+{
+    set_write_clock(2000000);
+    const bool ok = gpu_set_link_clock(hz);
+    set_write_clock(hz);
+    return ok || hz <= KNOWN_CLOCK;
+}
+
+static void link_trouble(bool restarted)
+{
+    static uint32_t damages;
+    if(clock_hz <= KNOWN_CLOCK) return;
+    wait_for_dma();
+    if(restarted) announce(clock_hz);
+    else if(++damages == 3) {
+        ESP_LOGW(TAG, "damaged transfers at %.0f MHz: going on with %.0f", clock_hz / 1e6, KNOWN_CLOCK / 1e6);
+        announce(KNOWN_CLOCK);
+    }
+}
+
 /*What wiring finds hardest: data that changes with every clock, long runs with a
  *single change, and noise*/
 static bool clock_works(uint32_t hz)
 {
     static uint8_t probe[1024];
     static uint32_t noise = 0x1234567;
-    set_write_clock(hz);
-    for(int n = 0; n < 60; n++) {
+    if(!announce(hz)) return false;
+    /*Above that a rare error must not slip through*/
+    const int packets = hz > KNOWN_CLOCK ? 600 : 60;
+    for(int n = 0; n < packets; n++) {
         for(uint32_t i = 0; i < sizeof(probe); i++) {
             noise ^= noise << 13;
             noise ^= noise >> 17;
@@ -202,9 +226,9 @@ static bool clock_works(uint32_t hz)
 
 const lv_picogpu_port_t * lv_picogpu_esp32_init(const lv_picogpu_esp32_config_t * config)
 {
-    static const uint32_t clocks[] = { 40000000, 26666666, 20000000, 16000000, 13333333, 10000000, 8000000, 5000000, 2000000 };
+    static const uint32_t clocks[] = { 80000000, 40000000, 26666666, 20000000, 16000000, 13333333, 10000000, 8000000, 5000000, 2000000 };
     static const lv_picogpu_port_t port = {
-        .buffer = buffers[0], .buffer_size = GPU_BATCH_MAX, .send = send, .lock = lock, .unlock = unlock,
+        .buffer = buffers[0], .buffer_size = GPU_BATCH_MAX, .send = send, .lock = lock, .unlock = unlock, .link_trouble = link_trouble,
     };
     cfg = *config;
     mutex = xSemaphoreCreateRecursiveMutex();

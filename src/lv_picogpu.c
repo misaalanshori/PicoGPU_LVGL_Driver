@@ -172,11 +172,13 @@ static void check_gpu(void)
         LV_LOG_WARN("PicoGPU: %u transfers were damaged", (unsigned)(errors - pg.errors_seen));
         pg.stats.lost_transfers += errors - pg.errors_seen;
         pg.errors_seen = errors;
+        if(pg.port.link_trouble) pg.port.link_trouble(false);
         redraw_all();
         return;
     }
     LV_LOG_WARN("PicoGPU has been reset (profile 0x%02X)", profile);
     gpu_batch_end();
+    if(pg.port.link_trouble) pg.port.link_trouble(true);
     if(gpu_wait_ready(100) && configure()) {
         pg.stats.restarts++;
         redraw_all();
