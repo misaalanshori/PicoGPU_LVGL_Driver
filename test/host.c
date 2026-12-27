@@ -81,7 +81,8 @@ void host_finish(void) {
     fclose(out);
     if (!host_gpu) return;
     const lv_picogpu_stats_t *s = lv_picogpu_get_stats();
-    printf("%u refreshes, %u areas, %u tasks (%u slow), %u uploads and %u hits, %u bytes uploaded; %u transfers with %u bytes; %u lost, %u restarts\n",
+    printf("%u refreshes, %u areas, %u tasks (%u slow), %u uploads and %u hits, %u bytes uploaded; %u transfers with %u bytes; %u lost, %u restarts; %u passes, %u spills, list %u bytes\n",
            s->refreshes, s->areas, s->tasks, s->slow_tasks, s->vram_misses, s->vram_hits, s->upload_bytes,
-           test_gpu_stats.transfers, test_gpu_stats.bytes, s->lost_transfers, s->restarts);
+           test_gpu_stats.transfers, test_gpu_stats.bytes, s->lost_transfers, s->restarts,
+           s->passes, s->spills, s->list_bytes);
 }

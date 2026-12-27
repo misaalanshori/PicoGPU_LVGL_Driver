@@ -58,7 +58,7 @@ def build(name, lvgl, picogpu, conf_dir, sources, flags=(), cpp=()):
     return exe
 
 
-def compare(exe, tolerance, names=None, shots=False, H=360):
+def compare(exe, tolerance, names=None, shots=False, H=360, say=print):
     """Runs both renderers. tolerance: by the scene's name, how many pixels may
     differ by one step in a channel, and how many by more. Others may not differ.
     names: of the pictures; None if the program prints them as "PICTURE name"."""
@@ -69,14 +69,14 @@ def compare(exe, tolerance, names=None, shots=False, H=360):
     for k, (code, text) in results.items():
         lines = text.strip().splitlines()
         found = [l.split(maxsplit=1)[1] for l in lines if l.startswith("PICTURE ")]
-        print(f"[{k}]", *[l for l in lines if l and not re.match(r"PICTURE |\[(?!Warn|Error)\w+\]", l)], sep="\n  ")
+        say("\n  ".join([f"[{k}]", *[l for l in lines if l and not re.match(r"PICTURE |\[(?!Warn|Error)\w+\]", l)]]))
         names = names or found
         if code:
-            print(f"FAIL: the {k} run ended with code {code}")
+            say(f"FAIL: the {k} run ended with code {code}")
             return False
     a, b = (files[k].read_bytes() for k in ("sw", "gpu"))
     if len(a) != len(b) or len(a) != len(names) * W * H:
-        print(f"FAIL: {len(a) / W / H} and {len(b) / W / H} pictures instead of {len(names)}")
+        say(f"FAIL: {len(a) / W / H} and {len(b) / W / H} pictures instead of {len(names)}")
         return False
 
     def rgb(raw):
@@ -102,13 +102,13 @@ def compare(exe, tolerance, names=None, shots=False, H=360):
         worst[scene] = max(worst.get(scene, (0, 0)), (far, near))
         if bad:
             ok = False
-            print(f"FAIL {name}: {near} pixels one step off, {far} further")
+            say(f"FAIL {name}: {near} pixels one step off, {far} further")
         if bad or shots:
             rgb(x).save(OUT / f"{exe.stem}-{name}-sw.png")
             rgb(y).save(OUT / f"{exe.stem}-{name}-gpu.png")
             if bad:
                 Image.frombytes("L", (W, H), bytes(255 if p != q else 0 for p, q in zip(x, y))).save(OUT / f"{exe.stem}-{name}-diff.png")
     for scene, (far, near) in worst.items():
-        print(f"  {scene:10} {'identical' if not near and not far else f'at most {near} of {W * H} pixels one step off' + (f', {far} further' if far else '')}")
-    print("PASS" if ok else "FAIL")
+        say(f"  {scene:10} {'identical' if not near and not far else f'at most {near} of {W * H} pixels one step off' + (f', {far} further' if far else '')}")
+    say("PASS" if ok else "FAIL")
     return ok
