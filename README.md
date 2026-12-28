@@ -5,7 +5,7 @@ an RP2350 that draws and shows the picture on an HDMI monitor. LVGL normally com
 every pixel on the CPU. With this driver most of its drawing tasks become short
 commands over SPI, and the CPU has time for the rest of your program.
 
-`PicoGPU_LVGL_Demo` is a complete program that uses it.
+[PicoGPU_LVGL_Demo](https://github.com/misaalanshori/PicoGPU_LVGL_Demo) is a complete program that uses it.
 
 ## Use it
 
@@ -48,8 +48,7 @@ screen has 8 bits per pixel) and leave `LV_USE_DRAW_SW` and
 `LV_DRAW_SW_SUPPORT_RGB565_SWAPPED` on, as they are by default: LVGL's own renderer
 helps with what the GPU cannot do.
 
-`LV_PICOGPU_ESP32_CONFIG_DEFAULT()` is the wiring of `PicoGPU_Demo`; its
-[pin table](https://github.com/misaalanshori/PicoGPU#pin-assignment) has the GPU's side.
+`LV_PICOGPU_ESP32_CONFIG_DEFAULT()` is the wiring of [PicoGPU_Demo](https://github.com/misaalanshori/PicoGPU_Demo#esp32-s3--rp2350); [PicoGPU's pin table](https://github.com/misaalanshori/PicoGPU#pin-assignment) has the GPU's side.
 At the start the driver measures the wires and takes the fastest SPI clock without
 errors, up to 80 MHz (40 with firmware older than 1.5.0).
 
@@ -218,3 +217,12 @@ python test/benchmark/run.py --compare before.txt
 | `src/port/` | ESP32-S3: SPI with DMA, link test, frame counter |
 | `tools/fast_code.py` | LVGL's most used functions into RAM |
 | `test/benchmark/` | How fast it is |
+
+## Related Repositories
+
+| Repository | Description |
+|---|---|
+| [PicoGPU](https://github.com/misaalanshori/PicoGPU) | RP2350 GPU coprocessor firmware, host SDK, and PC timing simulator |
+| [PicoGPU_LVGL_Demo](https://github.com/misaalanshori/PicoGPU_LVGL_Demo) | ESP32-S3 LVGL desktop with apps, HDMI sound, web remote, and GPU Lab |
+| [PicoGPU_Demo](https://github.com/misaalanshori/PicoGPU_Demo) | ESP32-S3 direct-SDK demo exercising all GPU commands in 18 scenes |
+| [pico_hdmi](https://github.com/misaalanshori/pico_hdmi) | RP2350 HSTX DVI/HDMI output library used by PicoGPU |
